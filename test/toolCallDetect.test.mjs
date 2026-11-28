@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 
 import {
   DEFAULT_CONFIG,
+  buildArgumentRecoveryMessage,
   buildCorrectionMessage,
   buildDenyReason,
   mergeConfig,
+  scanArgumentFailure,
   scanAssistantText,
   scanToolArguments,
   scanToolResult,
@@ -38,6 +40,10 @@ test('mergeConfig keeps defaults and accepts only valid values', () => {
   const merged = mergeConfig({ maxLines: 40, lang: 'en', endSequenceRepeats: 0, unknown: 1 })
   assert.equal(merged.maxLines, 40)
   assert.equal(merged.lang, 'en')
+  // M8's switch is a plain boolean: absent keeps the default, false turns it off.
+  assert.equal(base.recoverArguments, true)
+  assert.equal(mergeConfig({ recoverArguments: false }).recoverArguments, false)
+  assert.equal(mergeConfig({ recoverArguments: 'no' }).recoverArguments, true)
   // 0 is below the numeric minimum and must fall back to the default.
   assert.equal(merged.endSequenceRepeats, DEFAULT_CONFIG.endSequenceRepeats)
   assert.equal('unknown' in merged, false)
@@ -137,4 +143,67 @@ test('correction and deny text switch language', () => {
   assert.match(en, /Structure check failed/)
   const zhDeny = buildDenyReason(findings, mergeConfig({ lang: 'zh' }))
   assert.match(zhDeny, /本次未执行/)
+})
+
+/* ------------------------------------------------------------------ */
+/* M8 — malformed tool-argument JSON                                  */
+/* ------------------------------------------------------------------ */
+
+function malformedArgumentFailure(tool = 'bash') {
+  return {
+    code: 'MALFORMED_RESPONSE',
+    message:
+      `Tool call "${tool}": Unterminated string in JSON at position 593 (line 1 column 594)\n\n` +
+      'Received arguments:\n{"description":"Replace reading view","command":"cd /Users/a; python3 - <<\'EOF\'\\np=\'Home.base\'"}',
+  }
+}
+
+test('M8 recognises only the tool-argument malformed-response shape', () => {
+  const scan = scanArgumentFailure(malformedArgumentFailure())
+  assert.equal(scan.damaged, true)
+  assert.equal(scan.toolName, 'bash')
+  assert.match(scan.detail, /Unterminated string in JSON/)
+  // The raw argument payload must never travel into the correction.
+  assert.equal(scan.detail.includes('Received arguments'), false)
+  assert.equal(scan.detail.includes('python3'), false)
+
+  // Transport / framing failures keep their own recovery policy.
+  assert.equal(scanArgumentFailure({ code: 'MALFORMED_RESPONSE', message: 'DeepSeek Messages SSE contains invalid JSON' }).damaged, false)
+  assert.equal(scanArgumentFailure({ code: 'RATE_LIMIT', message: 'Tool call "bash": bad JSON' }).damaged, false)
+  // A tool-call failure without a JSON parser detail is not this shape either.
+  assert.equal(scanArgumentFailure({ code: 'MALFORMED_RESPONSE', message: 'Tool call "bash": upstream timeout' }).damaged, false)
+  assert.equal(scanArgumentFailure(null).damaged, false)
+  assert.equal(scanArgumentFailure(undefined).damaged, false)
+  assert.equal(scanArgumentFailure({}).damaged, false)
+})
+
+test('M8 never throws on hostile failure payloads', () => {
+  const hostile = {
+    code: 'MALFORMED_RESPONSE',
+    get message() {
+      throw new Error('boom')
+    },
+  }
+  assert.deepEqual(scanArgumentFailure(hostile), { damaged: false, toolName: '', detail: '' })
+  const big = {
+    code: 'MALFORMED_RESPONSE',
+    message: 'Tool call "' + 'x'.repeat(100) + '": Unexpected token in JSON at position 1',
+  }
+  assert.equal(scanArgumentFailure(big).detail.length <= 200, true)
+})
+
+test('M8 correction names the tool and escalates on a second attempt', () => {
+  const first = buildArgumentRecoveryMessage(malformedArgumentFailure(), mergeConfig({}), 1)
+  assert.match(first, /自动重发/)
+  assert.match(first, /bash/)
+  assert.match(first, /不是合法 JSON/)
+  assert.match(first, /≤ 40 行/)
+  assert.equal(first.includes('Received arguments'), false)
+
+  const second = buildArgumentRecoveryMessage(malformedArgumentFailure(), mergeConfig({ lang: 'en' }), 2)
+  assert.match(second, /second failure/)
+  assert.match(second, /<= 20 lines/)
+
+  assert.equal(buildArgumentRecoveryMessage(malformedArgumentFailure(), mergeConfig({}), 1).length > 0, true)
+  assert.equal(buildArgumentRecoveryMessage({ code: 'RATE_LIMIT', message: 'x' }, mergeConfig({}), 1), '')
 })

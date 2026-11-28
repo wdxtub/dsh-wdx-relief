@@ -61,7 +61,7 @@ function createHarness(configValues = {}) {
 
 test('registers one listener per repair mechanism', () => {
   const harness = createHarness()
-  for (const name of ['tools/pre-execute', 'tools/post-execute', 'session/event', 'agent/turn-stopping', 'agent/pre-step']) {
+  for (const name of ['tools/pre-execute', 'tools/post-execute', 'session/event', 'agent/turn-stopping', 'agent/pre-step', 'agent/request-error']) {
     assert.equal(harness.count(name), 1, name)
   }
 })
@@ -284,4 +284,138 @@ test('M9 shadows a damaged step on the model-visible surface and self-tests firs
   assert.ok(nodes.some((seq) => seq > 1), 'the replacement note must be on the surface')
   // The probe node is replaced by its own swap, so no stray probe remains either.
   assert.equal(nodes.filter((seq) => seq === 2).length, 0)
+})
+
+/* ------------------------------------------------------------------ */
+/* M8 — malformed tool-argument JSON                                  */
+/* ------------------------------------------------------------------ */
+
+function malformedArgumentFailure(tool = 'bash') {
+  return {
+    code: 'MALFORMED_RESPONSE',
+    message:
+      `Tool call "${tool}": Unterminated string in JSON at position 593 (line 1 column 594)\n\n` +
+      'Received arguments:\n{"description":"Replace reading view","command":"cd /a; python3 - <<\'EOF\'"}',
+  }
+}
+
+function argumentSession(id = 's8') {
+  const appended = []
+  return {
+    appended,
+    append(type, data, options) {
+      appended.push({ type, data, options })
+      return { seq: appended.length - 1 }
+    },
+  }
+}
+
+test('M8 appends a correction to the session and asks for a retry', async () => {
+  const harness = createHarness({ maxCorrectionsPerTurn: 2 })
+  const session = argumentSession()
+  const agent = { id: 's8', session }
+  let nextCalls = 0
+  const next = async () => {
+    nextCalls += 1
+    return undefined
+  }
+
+  const action = await harness.call(
+    'agent/request-error',
+    null,
+    { agent, turn: 5, step: 2, failure: malformedArgumentFailure() },
+    next,
+  )
+
+  assert.deepEqual(action, { kind: 'retry' })
+  assert.equal(nextCalls, 0, 'a handled failure must not delegate downstream')
+  assert.equal(session.appended.length, 1)
+  const record = session.appended[0]
+  assert.equal(record.type, 'user/message')
+  assert.equal(record.data.role, 'user')
+  assert.equal(record.data.source.kind, 'runtime-context')
+  assert.deepEqual(record.options, { surfaceOp: 'append' })
+  const text = record.data.content[0].text
+  assert.match(text, /bash/)
+  assert.match(text, /不是合法 JSON/)
+  // The truncated payload itself is not copied back into the model history.
+  assert.equal(text.includes('Replace reading view'), false)
+})
+
+test('M8 escalates once and then hands the failure back', async () => {
+  const harness = createHarness({ maxCorrectionsPerTurn: 2 })
+  const session = argumentSession()
+  const agent = { id: 's9', session }
+  let nextCalls = 0
+  const next = async () => {
+    nextCalls += 1
+    return undefined
+  }
+  const payload = { agent, turn: 3, step: 1, failure: malformedArgumentFailure() }
+
+  await harness.call('agent/request-error', null, payload, next)
+  await harness.call('agent/request-error', null, payload, next)
+  assert.equal(session.appended.length, 2)
+  assert.match(session.appended[0].data.content[0].text, /自动重发/)
+  assert.match(session.appended[1].data.content[0].text, /第二次仍失败/)
+
+  const third = await harness.call('agent/request-error', null, payload, next)
+  assert.equal(third, undefined)
+  assert.equal(nextCalls, 1)
+  assert.equal(session.appended.length, 2)
+
+  // A new turn gets its own budget.
+  await harness.call('agent/request-error', null, { ...payload, turn: 4 }, next)
+  assert.equal(session.appended.length, 3)
+})
+
+test('M8 leaves other failures, the off switch and unwritable sessions alone', async () => {
+  const harness = createHarness({ recoverArguments: false })
+  const session = argumentSession()
+  const agent = { id: 's10', session }
+  const next = async () => undefined
+
+  const disabled = await harness.call(
+    'agent/request-error',
+    null,
+    { agent, turn: 1, step: 1, failure: malformedArgumentFailure() },
+    next,
+  )
+  assert.equal(disabled, undefined)
+  assert.equal(session.appended.length, 0)
+
+  const on = createHarness()
+  const other = await on.call(
+    'agent/request-error',
+    null,
+    { agent, turn: 1, step: 1, failure: { code: 'RATE_LIMIT', message: '429' } },
+    next,
+  )
+  assert.equal(other, undefined)
+
+  // A session that rejects the append must not leave a claimed retry behind.
+  const broken = { id: 's11', session: { append() { throw new Error('closed') } } }
+  const failed = await on.call(
+    'agent/request-error',
+    null,
+    { agent: broken, turn: 1, step: 1, failure: malformedArgumentFailure() },
+    next,
+  )
+  assert.equal(failed, undefined)
+})
+
+test('M8 falls back to the scoped agent when the payload omits it', async () => {
+  const harness = createHarness()
+  const session = argumentSession()
+  const scoped = { id: 's12', session }
+  const next = async () => undefined
+
+  const action = await harness.call(
+    'agent/request-error',
+    scoped,
+    { turn: 2, step: 1, failure: malformedArgumentFailure() },
+    next,
+  )
+  assert.deepEqual(action, { kind: 'retry' })
+  assert.equal(session.appended.length, 1)
 })

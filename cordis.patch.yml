@@ -8,6 +8,7 @@
         recap: true
         eli5: true
         toolRepair: true
+        toolRepairJson: true
         toolRepairLang: zh
         toolRepairMaxCorrections: 2
         recapActivity: false
@@ -15,3 +16,6 @@
         recapStallSeconds: 600
         pendingTurns: 3
         defaultTab: recaps
+        recapModel: ''
+        modelLock: true
+        modelLockTag: LOCAL

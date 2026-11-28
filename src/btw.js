@@ -163,9 +163,10 @@ async function generate({ service, selection, question, context, signal }) {
  * @param {() => object|undefined} [options.agents] - 惰性读取 ctx.agents，用于拿到当前会话模型
  * @param {() => object|undefined} options.llm - 惰性读取 ctx.llm
  * @param {() => object|null} [options.defaultSelection] - 没有实时 agent 时的默认模型
+ * @param {(sessionId: string) => object|null} [options.selectionLock] - 项目模型锁；锁定后旁问也只用它
  * @param {(message: string, error?: unknown) => void} [options.log]
  */
-export function createBtwService({ sessions, agents, llm, defaultSelection, log = () => {} }) {
+export function createBtwService({ sessions, agents, llm, defaultSelection, selectionLock = () => null, log = () => {} }) {
   function currentAgent(sessionId) {
     try {
       const registry = typeof agents === 'function' ? agents() : agents
@@ -205,7 +206,17 @@ export function createBtwService({ sessions, agents, llm, defaultSelection, log 
         log('side question deriveMessages failed', error)
       }
 
-      const selection = readOverride(override) ?? readSelection(currentAgent(sessionId), defaultSelection)
+      // 锁定项目里旁问也只用锁定的模型：面板里的模型选择在锁定时不生效，
+      // 免得笔记内容从旁问这条路漏到外部模型。
+      let locked = null
+      try {
+        locked = selectionLock(sessionId)
+      } catch {
+        locked = null
+      }
+      const selection = (locked && typeof locked.provider === 'string' && typeof locked.model === 'string' ? locked : null)
+        ?? readOverride(override)
+        ?? readSelection(currentAgent(sessionId), defaultSelection)
       if (selection === null) throw failure('no-model', '没有可用的默认模型，无法回答旁问。')
 
       let service

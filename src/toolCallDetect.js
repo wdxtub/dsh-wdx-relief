@@ -169,6 +169,15 @@ export const DEFAULT_CONFIG = {
    * probe node once per session first; a failed self-test fails closed.
    */
   repairContext: true,
+  /**
+   * M8: a model attempt can end as `MALFORMED_RESPONSE` when a completed tool
+   * call's `arguments` text is not a valid JSON object. The host records only a
+   * failed attempt and closes the turn, so the call never runs and the model is
+   * never told why. When this is on, the guard appends one correction to the
+   * session and asks the host to retry the step, so the model re-issues the same
+   * operation with smaller arguments instead of the user losing the turn.
+   */
+  recoverArguments: true,
 };
 
 /** Non-empty string fields; anything else falls back to the default. */
@@ -209,6 +218,7 @@ function defaultCopy() {
     forkBrief: DEFAULT_CONFIG.forkBrief,
     forkBriefNote: DEFAULT_CONFIG.forkBriefNote,
     repairContext: DEFAULT_CONFIG.repairContext,
+    recoverArguments: DEFAULT_CONFIG.recoverArguments,
   };
 }
 
@@ -599,7 +609,7 @@ export function mergeConfig(partial) {
   try {
     if (!isPlainObject(partial)) return out;
 
-    for (const key of ['enabled', 'noopCheck', 'debugLog', 'contextGuard', 'forkBrief', 'repairContext']) {
+    for (const key of ['enabled', 'noopCheck', 'debugLog', 'contextGuard', 'forkBrief', 'repairContext', 'recoverArguments']) {
       let value;
       try {
         value = partial[key];
@@ -976,6 +986,129 @@ export function scanToolArguments(name, args, opts) {
     return { action: 'ok', findings: [], reason: '' };
   } catch (error) {
     return { action: 'ok', reason: '', findings: [internalFinding('scanToolArguments', error)] };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 2b. malformed argument JSON (M8)                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * M8: a completed tool call whose `arguments` text is not a valid JSON object.
+ * The pi-ai adapter reports it as MALFORMED_RESPONSE with
+ * `Tool call "NAME": <parser message>\n\nReceived arguments:\n<raw text>`; the
+ * host then fails the whole turn, so nothing executes and the model never learns
+ * why. Recognition is deliberately narrow: a generic MALFORMED_RESPONSE (bad SSE
+ * framing, truncated transport JSON) is a transport problem owned by the host's
+ * retry policy, and the correction built here would be wrong advice for it.
+ */
+const TOOL_ARGUMENT_FAULT_RE = /\bTool call\s+"([^"\n]{0,80})"\s*:\s*([^\n]{0,300})/i;
+const TOOL_ARGUMENT_JSON_RE = /(?:JSON|Unterminated string|Unexpected end|Unexpected token|Expected |position \d+)/i;
+
+function compactText(text, max) {
+  if (typeof text !== 'string') return '';
+  try {
+    return truncate(
+      text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(),
+      max,
+    );
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Decide whether one `agent/request-error` failure is the malformed-argument
+ * shape this guard can recover. Never throws; a non-matching input is simply not
+ * damaged. The returned `detail` is bounded and never carries the argument
+ * payload (`Received arguments:` and everything after it are dropped).
+ *
+ * @param {unknown} failure serializable `LlmFailure` from the failed attempt
+ * @returns {{ damaged: boolean, toolName: string, detail: string }}
+ */
+export function scanArgumentFailure(failure) {
+  const clean = { damaged: false, toolName: '', detail: '' };
+  try {
+    if (failure === null || typeof failure !== 'object') return clean;
+    const code = typeof failure.code === 'string' ? failure.code : '';
+    if (code !== 'MALFORMED_RESPONSE') return clean;
+    const message = typeof failure.message === 'string' ? failure.message : '';
+    if (!message) return clean;
+    const match = TOOL_ARGUMENT_FAULT_RE.exec(message);
+    if (!match || !TOOL_ARGUMENT_JSON_RE.test(message)) return clean;
+    const raw = (match[2] || '').split(/Received arguments:/i)[0];
+    return {
+      damaged: true,
+      toolName: compactText(match[1], 80),
+      detail: compactText(raw, 200),
+    };
+  } catch {
+    return clean;
+  }
+}
+
+/** Smallest useful correction for a malformed call; the second tier is harder. */
+function argumentCorrectionZh(scan, attempt) {
+  const tool = scan.toolName ? '（' + scan.toolName + '）' : '';
+  const detail = scan.detail ? '（' + scan.detail + '）' : '';
+  if (attempt >= 2) {
+    return [
+      '【参数修复 · 第二次仍失败】这一步的工具调用参数依然不是合法 JSON。',
+      '把这一步压到最小：只发一个调用、参数 ≤ 20 行；要写的内容拆成先写一块、再逐次追加，',
+      '确认引号与括号已经闭合后再发。不要再重复上一条长参数。',
+    ].join('\n');
+  }
+  return [
+    '【参数修复 · 自动重发】上一步的工具调用' + tool + '没有执行：它的参数不是合法 JSON' + detail + '。',
+    '常见原因是一条参数太长被截断，或参数里混进了思考标记。不要假设它已经生效，也不要再复制那段内容；',
+    '现在重新发起同一个操作，并把参数拆小：',
+    '1. 写文件：第一块 ≤ 40 行，其余用追加，一次一个调用。',
+    '2. 跑脚本：先把长脚本写成文件，再执行一条短命令，不要一条命令塞完。',
+    '3. 参数里不要出现思考标记或解释文字，引号与括号要完整闭合。',
+    '只发新的调用，不要解释。',
+  ].join('\n');
+}
+
+function argumentCorrectionEn(scan, attempt) {
+  const tool = scan.toolName ? ' ("' + scan.toolName + '")' : '';
+  const detail = scan.detail ? ' (' + scan.detail + ')' : '';
+  if (attempt >= 2) {
+    return [
+      '[Argument repair · second failure] The tool arguments are still not valid JSON.',
+      'Make this step minimal: one call only, arguments <= 20 lines; write one small chunk first and append',
+      'the rest, and check that quotes and braces close before sending. Do not repeat the long arguments.',
+    ].join('\n');
+  }
+  return [
+    '[Argument repair · automatic resend] The previous tool call' + tool + ' did not run: its arguments were not valid JSON' +
+      detail + '.',
+    'Usually one argument was too long and got cut off, or a reasoning marker slipped into it.',
+    'Do not assume it succeeded and do not copy that content; re-issue the same operation with smaller arguments:',
+    '1. Writing a file: first chunk <= 40 lines, then append in further calls, one call at a time.',
+    '2. Running a script: write the long script to a file first, then run one short command.',
+    '3. Keep reasoning markers and prose out of the arguments; quotes and braces must close.',
+    'Return only the new call; no explanation.',
+  ].join('\n');
+}
+
+/**
+ * §4b — correction appended before the host retries a malformed-argument step.
+ * Empty when the failure is not that shape (or when recovery is switched off by
+ * the caller). Pure; any internal failure degrades to an empty string.
+ *
+ * @param {unknown} failure serializable `LlmFailure` from the failed attempt
+ * @param {unknown} [opts] partial config
+ * @param {unknown} [attempt] 1-based recovery attempt within this turn
+ */
+export function buildArgumentRecoveryMessage(failure, opts, attempt) {
+  const config = safeMergeConfig(opts);
+  try {
+    const scan = scanArgumentFailure(failure);
+    if (!scan.damaged) return '';
+    const tier = Number.isInteger(attempt) && attempt >= 2 ? 2 : 1;
+    return config.lang === 'en' ? argumentCorrectionEn(scan, tier) : argumentCorrectionZh(scan, tier);
+  } catch {
+    return '';
   }
 }
 

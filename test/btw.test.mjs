@@ -150,3 +150,20 @@ test('btw service turns model failures into a coded error', async () => {
     return true
   })
 })
+
+test('aside questions in a locked project ignore the picked model', async () => {
+  const llm = fakeLlm('本地回答')
+  const locked = createBtwService({
+    sessions: { get: (id) => (id === 'session-1' ? { seq: 1, deriveMessages: () => [message('user', '整理笔记'), message('assistant', '好')] } : undefined) },
+    agents: () => ({ get: () => ({ model: { current: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }) } }) }),
+    llm: () => llm,
+    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
+    selectionLock: () => ({ provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m' }),
+  })
+  const result = await locked.ask('session-1', '这份笔记讲了什么？', undefined, {
+    provider: 'magpie', model: 'glm-5.3-flash',
+  })
+  assert.equal(result.answer, '本地回答')
+  assert.equal(llm.last.provider, 'magpie-responses')
+  assert.equal(llm.last.model, 'n1-strata/gyro-gyro-m')
+})

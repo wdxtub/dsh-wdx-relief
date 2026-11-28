@@ -19,9 +19,11 @@ import Schema from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createBtwService } from './src/btw.js'
+import { createModelLockStore, lockSelection, normalizeProjectPath, sameRoute } from './src/modelLock.js'
 import { createPredictionService } from './src/prediction.js'
-import { buildRecap, countUserTurns, createRecapService } from './src/recap.js'
+import { buildRecap, countUserTurns, createRecapService, resolveModelCandidates } from './src/recap.js'
 import { createRecapHistory } from './src/recapHistory.js'
+import { createRecapPrefs } from './src/recapPrefs.js'
 import { installToolCallRepair } from './src/toolCallRepair.js'
 import { STYLE_VALUES, VERBOSITY_VALUES, buildStylePrompt } from './src/style.js'
 
@@ -35,6 +37,8 @@ export const RECAP_PATH = '/api/wdx-relief/recap'
 export const RECAPS_PATH = '/api/wdx-relief/recaps'
 export const PROGRESS_PATH = '/api/wdx-relief/progress'
 export const BTW_PATH = '/api/wdx-relief/btw'
+export const MODEL_LOCK_PATH = '/api/wdx-relief/model-lock'
+export const RECAP_MODELS_PATH = '/api/wdx-relief/recap-models'
 
 export const Config = Schema.object({
   enabled: Schema.boolean()
@@ -65,10 +69,22 @@ export const Config = Schema.object({
     .default(3)
     .volatile()
     .description('「会话回顾」里把最近几轮标成待跟进（1–20，默认 3）'),
+  recapModel: Schema.string()
+    .default('')
+    .volatile()
+    .description('摘要与进度的模型（provider/model），设置页用下拉选择。留空时取模型目录第一个；失败时按备选链再试，最后退回本地摘要，不自动换模型'),
   recapModelChain: Schema.string()
     .default('')
     .volatile()
-    .description('摘要模型链，按顺序尝试 provider/model；留空自动挑便宜模型，最后退回默认模型'),
+    .description('摘要模型链（可选）：首选失败时按顺序再试这些 provider/model'),
+  modelLock: Schema.boolean()
+    .default(true)
+    .volatile()
+    .description('项目模型锁：锁定的项目里，主会话和摘要/进度/预测/旁问都只用锁定的模型，切换模型会被拒绝'),
+  modelLockTag: Schema.string()
+    .default('LOCAL')
+    .volatile()
+    .description('锁定项目在侧边栏、标题和模型菜单里显示的标签文字，例如 LOCAL / PRIVATE / 本地'),
   defaultTab: Schema.union(['untouched', 'recaps', 'btw'])
     .default('recaps')
     .volatile()
@@ -106,6 +122,10 @@ export const Config = Schema.object({
     .default(true)
     .volatile()
     .description('工具调用被写成正文、turn 静默结束时自动检测并在同一轮内纠正重发'),
+  toolRepairJson: Schema.boolean()
+    .default(true)
+    .volatile()
+    .description('工具调用参数不是合法 JSON（截断、混入思考标记）时，往同一轮追加纠正并让模型分块重发'),
   toolRepairLang: Schema.union(['zh', 'en'])
     .default('zh')
     .volatile()
@@ -122,6 +142,9 @@ export const Config = Schema.object({
 
 /** 回复风格段落在 system prompt 中的顺序：放在部署 persona 之后。 */
 export const STYLE_SECTION_ORDER = 10300
+
+/** 防止 HMR / 重载时把 selectModel 守卫一层层套下去。 */
+const MODEL_LOCK_GUARD = Symbol.for('dsh-wdx-relief.modelLockGuard')
 
 function jsonResponse(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -190,6 +213,7 @@ function readToolRepairConfig(config) {
   const maxCorrections = readVolatile(config, 'toolRepairMaxCorrections')
   return {
     enabled: readVolatile(config, 'toolRepair') !== false,
+    recoverArguments: readVolatile(config, 'toolRepairJson') !== false,
     lang: lang === 'en' ? 'en' : 'zh',
     maxCorrectionsPerTurn: Number.isInteger(maxCorrections) && maxCorrections >= 0 ? maxCorrections : 2,
     debugLog: readVolatile(config, 'toolRepairDebugLog') === true,
@@ -217,25 +241,109 @@ export function apply(ctx, config) {
     }
   }
 
+  const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
+  const modelLocks = createModelLockStore({
+    file: join(dshHome, 'wdx-relief', 'model-locks.json'),
+    log,
+  })
+
+  /** 项目模型锁总开关：关掉后不再强制、也不再拒绝切换，锁本身保留。 */
+  const modelLockEnabled = () => readVolatile(config, 'modelLock') !== false
+
+  /** 锁标签文字；空值退回 LOCAL，最长 12 个字符。 */
+  const modelLockTag = () => {
+    const value = readVolatile(config, 'modelLockTag')
+    const tag = typeof value === 'string' ? value.trim() : ''
+    return tag === '' ? 'LOCAL' : tag.slice(0, 12)
+  }
+
+  /**
+   * 会话落在哪些目录：原始项目目录（header.cwd）+ 当前工作目录。
+   * 前者决定「项目」，后者兜住 cd 进锁定目录才开始的会话。
+   */
+  const sessionProjectPaths = (session) => {
+    const paths = []
+    try {
+      const cwd = session && session.header ? session.header.cwd : undefined
+      if (typeof cwd === 'string' && cwd !== '') paths.push(cwd)
+    } catch {
+      /* 头部读不到就只看工作目录 */
+    }
+    try {
+      const workingDirectory = ctx.get('workingDirectory')
+      const cwd = typeof workingDirectory?.get === 'function' ? workingDirectory.get(session) : undefined
+      if (typeof cwd === 'string' && cwd !== '') paths.push(cwd)
+    } catch {
+      /* 工作目录服务可能未挂载 */
+    }
+    return paths
+  }
+
+  /** 会话命中的锁（含展示字段），没有就是 null。 */
+  const lockEntryFor = (session) => {
+    if (!modelLockEnabled() || session === undefined || session === null) return null
+    return modelLocks.lockForPaths(sessionProjectPaths(session))
+  }
+
+  /** 会话应使用的锁定模型选择；没锁返回 null。 */
+  const lockedSelectionFor = (session) => lockSelection(lockEntryFor(session))
+
+  /** 给摘要/预测/旁问用：按 sessionId 查锁，锁定后只允许这条模型路由。 */
+  const selectionLock = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return null
+    try {
+      return lockedSelectionFor(ctx.sessions.get(sessionId))
+    } catch {
+      return null
+    }
+  }
+
   const prediction = createPredictionService({
     config,
     sessions: ctx.sessions,
     llm: () => ctx.get('llm'),
     defaultSelection,
+    selectionLock,
     log,
   })
 
-  const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
   const recapHistory = createRecapHistory({
     file: join(dshHome, 'wdx-relief', 'recaps.json'),
     log,
   })
+
+  const recapPrefs = createRecapPrefs({
+    file: join(dshHome, 'wdx-relief', 'recap-model.json'),
+    log,
+  })
+
+  /**
+   * 摘要/进度实际用的模型配置：本地偏好优先，没写过才退回插件 Config。
+   * 返回 { preferred, chain, source }，source 只用于展示。
+   */
+  const recapModelSettings = () => {
+    const local = recapPrefs.get()
+    if (local !== null) {
+      return {
+        preferred: local.model,
+        chain: local.chain,
+        source: 'local',
+      }
+    }
+    return {
+      preferred: String(readVolatile(config, 'recapModel') ?? '').trim(),
+      chain: String(readVolatile(config, 'recapModelChain') ?? '').trim(),
+      source: 'config',
+    }
+  }
 
   const recapService = createRecapService({
     config,
     sessions: ctx.sessions,
     llm: () => ctx.get('llm'),
     defaultSelection,
+    selectionLock,
+    modelSettings: recapModelSettings,
     history: recapHistory,
     log,
   })
@@ -273,8 +381,398 @@ export function apply(ctx, config) {
     agents: () => ctx.get('agents'),
     llm: () => ctx.get('llm'),
     defaultSelection,
+    selectionLock,
     log,
   })
+
+  /** 锁定项目的模型切换拒绝：结构上就是 RemoteError，网关原样带回 code。 */
+  const lockRejection = (entry) => {
+    const error = new Error(`本项目已锁定到 ${entry.provider}/${entry.model}，不能切换模型；先解除项目模型锁再选。`)
+    error.name = 'RemoteError'
+    error.code = 'session/model-locked'
+    error.details = {}
+    // @deepseek-ai/dsh-typert-protocol 的 remoteErrorOf 只认这个结构标记，不走 instanceof。
+    error.isDSHRemoteError = true
+    return error
+  }
+
+  /**
+   * 让会话的选择回到锁定的模型。
+   * 在 agent/created 里同步调用（首轮请求之前）；事件监听里异步排队，
+   * 因为 Session 的 append 在发布边界内重入会直接拒绝。
+   */
+  const forceLockedSelection = (session, knownAgent) => {
+    try {
+      const entry = lockEntryFor(session)
+      if (entry === null) return null
+      const selection = lockSelection(entry)
+      const agent = knownAgent ?? ctx.get('agents')?.get?.(session.id)
+      if (!agent || !agent.model || typeof agent.model.select !== 'function') return selection
+      const current = typeof agent.model.current === 'function' ? agent.model.current() : undefined
+      const effortPinned = entry.reasoningEffort !== undefined
+      const effortMatches = !effortPinned || (current && current.reasoningEffort === entry.reasoningEffort)
+      if (current === undefined || !sameRoute(current, selection) || !effortMatches) {
+        agent.model.select(selection)
+        log(`model lock applied: ${session.id} → ${entry.provider}/${entry.model}`)
+      }
+      return selection
+    } catch (error) {
+      log('model lock enforcement failed', error)
+      return null
+    }
+  }
+
+  /** 事件里的纠正排队执行；同一 tick 多次触发也只会各排一次，收敛很快。 */
+  const scheduleLockedSelection = (session) => {
+    try {
+      if (lockEntryFor(session) === null) return
+      queueMicrotask(() => {
+        try {
+          forceLockedSelection(session)
+        } catch (error) {
+          log('model lock enforcement failed', error)
+        }
+      })
+    } catch (error) {
+      log('model lock enforcement failed', error)
+    }
+  }
+
+  ctx.effect(() => {
+    const disposeCreated = ctx.on('agent/created', (payload) => {
+      const agent = payload && payload.agent ? payload.agent : null
+      if (agent === null || agent.session === null || agent.session === undefined) return
+      forceLockedSelection(agent.session, agent)
+    }, { global: true })
+
+    const disposeEvents = ctx.on('session/event', (session, event) => {
+      try {
+        if (!modelLockEnabled() || !event) return
+        if (event.type !== 'model/selection' && event.type !== 'working-directory/change') return
+        const entry = lockEntryFor(session)
+        if (entry === null) return
+        if (event.type === 'model/selection'
+          && sameRoute(event.data, lockSelection(entry))
+          && (entry.reasoningEffort === undefined || (event.data && event.data.reasoningEffort === entry.reasoningEffort))) return
+        scheduleLockedSelection(session)
+      } catch (error) {
+        log('model lock enforcement failed', error)
+      }
+    }, { global: true })
+
+    // 最后一层保险：即使某条路径绕过了模型选择（例如标题生成配了显式外部路由），
+    // 锁定项目的模型请求也会在出网前被拦下，返回失败流而不是发到外部。
+    const disposeStream = ctx.on('llm/stream', (options, next) => {
+      try {
+        const sessionId = options && typeof options === 'object' ? options.sessionId : undefined
+        if (typeof sessionId !== 'string' || sessionId === '' || !modelLockEnabled()) return next()
+        const entry = lockEntryFor(ctx.sessions.get(sessionId))
+        if (entry === null) return next()
+        if (options.provider === entry.provider && options.model === entry.model) return next()
+        const message = `本项目已锁定到 ${entry.provider}/${entry.model}，拒绝请求 ${options.provider}/${options.model}`
+        log(message)
+        return (async function* blockedByModelLock() {
+          yield {
+            type: 'finish',
+            reason: {
+              kind: 'error',
+              failure: { code: 'MODEL_LOCKED', message },
+            },
+          }
+        })()
+      } catch (error) {
+        log('model lock stream guard failed', error)
+        return next()
+      }
+    }, { global: true })
+
+    // 插件重载时已经有活着的会话：补一次纠正，不用等下一轮或下一次切模型。
+    const sweep = setTimeout(() => {
+      try {
+        const agents = ctx.get('agents')
+        for (const agent of agents?.list?.() ?? []) {
+          if (agent && agent.session) forceLockedSelection(agent.session)
+        }
+      } catch (error) {
+        log('model lock sweep failed', error)
+      }
+    }, 0)
+
+    return () => {
+      clearTimeout(sweep)
+      disposeCreated()
+      disposeEvents()
+      disposeStream()
+    }
+  }, 'wdx-relief: model lock enforcement')
+
+  // 在 Host 的模型选择命令上直接拒绝，UI 里点别的模型会拿到明确的 session/model-locked。
+  // 服务名/方法都做了存在性检查，版本对不上时退化成「事件发现后纠正」。
+  ctx.inject(['sessionController'], () => {
+    try {
+      const controller = typeof ctx.get === 'function' ? ctx.get('sessionController') : undefined
+      if (!controller || typeof controller.selectModel !== 'function') return
+      if (controller[MODEL_LOCK_GUARD] === true) return
+      const original = controller.selectModel.bind(controller)
+      controller.selectModel = async function selectModelWithModelLock(request) {
+        try {
+          const sessionId = request && typeof request === 'object' ? request.sessionId : undefined
+          if (typeof sessionId === 'string' && sessionId !== '') {
+            const session = ctx.sessions.get(sessionId)
+            const entry = session === undefined ? null : lockEntryFor(session)
+            if (entry !== null && !sameRoute({ provider: request.provider, model: request.model }, entry)) {
+              throw lockRejection(entry)
+            }
+          }
+        } catch (error) {
+          if (error && error.isDSHRemoteError === true) throw error
+          log('model lock guard check failed', error)
+        }
+        return original(request)
+      }
+      controller[MODEL_LOCK_GUARD] = true
+    } catch (error) {
+      log('model lock guard install failed', error)
+    }
+  })
+
+  /**
+   * 侧边栏 / 模型菜单读的状态：项目路径、锁、以及会话当前的选择。
+   * 没锁时 locked=false，current 仍是真实选择，方便客户端直接显示。
+   */
+  const modelLockState = (sessionId) => {
+    const session = ctx.sessions.get(sessionId)
+    if (session === undefined) {
+      const error = new Error(`session "${sessionId}" is unavailable`)
+      error.code = 'not-found'
+      throw error
+    }
+    const projectPath = normalizeProjectPath(sessionProjectPaths(session)[0] ?? '')
+    const entry = projectPath === '' ? null : modelLocks.get(projectPath)
+    let current = null
+    try {
+      const agent = ctx.get('agents')?.get?.(sessionId)
+      const selection = agent && agent.model && typeof agent.model.current === 'function' ? agent.model.current() : undefined
+      if (selection && typeof selection.provider === 'string' && typeof selection.model === 'string') {
+        current = {
+          provider: selection.provider,
+          model: selection.model,
+          ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+        }
+      }
+    } catch {
+      current = null
+    }
+    return {
+      path: projectPath,
+      locked: entry !== null,
+      enabled: modelLockEnabled(),
+      ...entry === null ? {} : {
+        provider: entry.provider,
+        model: entry.model,
+        // 标签是全局展示设置：改设置后所有锁的标签一起变，不用逐条重锁。
+        tag: modelLockTag(),
+        ...entry.reasoningEffort === undefined ? {} : { reasoningEffort: entry.reasoningEffort },
+      },
+      current,
+    }
+  }
+
+  /**
+   * 项目模型锁 RPC：locks 给侧边栏打标签；state/lock/unlock 给模型菜单。
+   * lock 默认锁到会话当前模型，也可以用 body.provider/model 指定。
+   */
+  const runModelLock = async (body) => {
+    const action = body && typeof body.action === 'string' ? body.action : ''
+    if (action === 'locks') {
+      return {
+        locks: modelLocks.list().map((entry) => ({
+          path: entry.path,
+          provider: entry.provider,
+          model: entry.model,
+          tag: modelLockTag(),
+        })),
+      }
+    }
+    const sessionId = body && typeof body.sessionId === 'string' ? body.sessionId : ''
+    if (sessionId === '') {
+      const error = new Error('sessionId is required')
+      error.code = 'invalid-params'
+      throw error
+    }
+    if (action === 'state') return modelLockState(sessionId)
+
+    const session = ctx.sessions.get(sessionId)
+    if (session === undefined) {
+      const error = new Error(`session "${sessionId}" is unavailable`)
+      error.code = 'not-found'
+      throw error
+    }
+    const projectPath = normalizeProjectPath(sessionProjectPaths(session)[0] ?? '')
+    if (projectPath === '') {
+      const error = new Error('this session has no project directory to lock')
+      error.code = 'no-project'
+      throw error
+    }
+
+    if (action === 'unlock') {
+      modelLocks.unlock(projectPath)
+      return modelLockState(sessionId)
+    }
+    if (action === 'lock') {
+      if (!modelLockEnabled()) {
+        const error = new Error('项目模型锁已关闭（WDX Relief 设置里可以打开）')
+        error.code = 'disabled'
+        throw error
+      }
+      const state = modelLockState(sessionId)
+      const chosen = body && typeof body.provider === 'string' && typeof body.model === 'string'
+        ? { provider: body.provider, model: body.model, reasoningEffort: body.reasoningEffort }
+        : { provider: state.current?.provider, model: state.current?.model, reasoningEffort: state.current?.reasoningEffort }
+      if (typeof chosen.provider !== 'string' || typeof chosen.model !== 'string' || chosen.provider === '' || chosen.model === '') {
+        const error = new Error('这个会话还没有选模型，先选一个再锁定')
+        error.code = 'no-model'
+        throw error
+      }
+      const entry = modelLocks.lock({
+        path: projectPath,
+        provider: chosen.provider,
+        model: chosen.model,
+        ...typeof chosen.reasoningEffort === 'string' ? { reasoningEffort: chosen.reasoningEffort } : {},
+        tag: modelLockTag(),
+      })
+      if (entry === null) {
+        const error = new Error('无法写入模型锁：路径或模型不合法')
+        error.code = 'invalid-params'
+        throw error
+      }
+      forceLockedSelection(session)
+      return modelLockState(sessionId)
+    }
+    const error = new Error(`unknown model-lock action "${action}"`)
+    error.code = 'invalid-params'
+    throw error
+  }
+
+  /**
+   * 设置页用：把「摘要/进度到底用哪个模型」摊开，而不是让用户猜。
+   * 返回模型目录（下拉选择用）、当前默认模型，以及按配置（或草稿）解析出的
+   * 实际候选顺序（带来源：首选 / 备选 / 自动便宜 / 默认 / 项目锁）。
+   */
+  const readModelGroups = async () => {
+    const llm = ctx.get('llm')
+    if (!llm || typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') return []
+    let providers = []
+    try {
+      providers = llm.listProviders() ?? []
+    } catch {
+      return []
+    }
+    const groups = []
+    for (const provider of providers) {
+      const id = typeof provider === 'string'
+        ? provider
+        : (provider && typeof provider.id === 'string' ? provider.id : '')
+      if (id === '') continue
+      const name = provider && typeof provider === 'object'
+        && typeof provider.name === 'string' && provider.name !== '' ? provider.name : id
+      let models = []
+      try {
+        models = (await llm.listModels(id)) ?? []
+      } catch {
+        models = []
+      }
+      groups.push({
+        id,
+        name,
+        models: models
+          .filter((model) => model && typeof model.id === 'string' && model.id !== '')
+          .map((model) => ({
+            id: model.id,
+            name: typeof model.name === 'string' && model.name !== '' ? model.name : model.id,
+          })),
+      })
+    }
+    return groups
+  }
+
+  const recapModelPlan = async (groups) => {
+    const flat = []
+    for (const group of groups) {
+      for (const entry of group.models) flat.push({ provider: group.id, model: entry.id, name: entry.name })
+    }
+    const effective = recapModelSettings()
+    const preferred = effective.preferred
+    const chainValue = effective.chain
+    const candidates = await resolveModelCandidates({
+      llm: ctx.get('llm'),
+      defaultSelection,
+      chain: chainValue,
+      preferred,
+      withSources: true,
+      catalog: flat,
+    })
+    const lookup = new Map()
+    for (const entry of flat) lookup.set(`${entry.provider}\u0000${entry.model}`, entry)
+    return candidates.map((candidate) => {
+      const hit = lookup.get(`${candidate.provider}\u0000${candidate.model}`)
+      const group = groups.find((entry) => entry.id === candidate.provider)
+      return {
+        provider: candidate.provider,
+        providerName: group ? group.name : candidate.provider,
+        model: candidate.model,
+        name: hit ? hit.name : candidate.model,
+        source: candidate.source,
+      }
+    })
+  }
+
+  /**
+   * 摘要/进度模型路由。
+   *
+   * - `catalog`：模型目录 + 当前生效的模型/备选 + 解析出的实际顺序；
+   * - `set`：直接保存并立即生效（不需要走设置表单的「保存」）；
+   * - `reset`：清掉本地偏好，回到插件 Config 的缺省值；
+   * - 传 `model` / `chain` 时只做草稿预览，不落盘（兼容旧客户端）。
+   */
+  const recapModelsPayload = async (body) => {
+    const action = body && typeof body.action === 'string' ? body.action : 'catalog'
+    if (action === 'set') {
+      const model = typeof body.model === 'string' ? body.model : ''
+      const chain = typeof body.chain === 'string' ? body.chain : ''
+      recapPrefs.set({ model, chain })
+      // 换模型后丢掉当轮缓存，这样下一次请求会用新模型重新生成，而不是命中旧摘要。
+      recapService.clear()
+    } else if (action === 'reset') {
+      recapPrefs.clear()
+      recapService.clear()
+    }
+
+    const groups = await readModelGroups()
+    const effective = recapModelSettings()
+    const plan = await recapModelPlan(groups)
+    const selection = defaultSelection()
+    let defaultInfo = null
+    if (selection && typeof selection.provider === 'string' && typeof selection.model === 'string') {
+      const group = groups.find((entry) => entry.id === selection.provider)
+      const match = group ? group.models.find((entry) => entry.id === selection.model) : undefined
+      defaultInfo = {
+        provider: selection.provider,
+        providerName: group ? group.name : selection.provider,
+        model: selection.model,
+        name: match ? match.name : selection.model,
+      }
+    }
+    return {
+      groups,
+      default: defaultInfo,
+      preferred: effective.preferred,
+      chain: effective.chain,
+      saved: effective.source === 'local',
+      source: effective.source,
+      plan,
+    }
+  }
 
   ctx.inject(['systemPrompt'], (scope) => {
     console.log('[wdx-relief] 回复风格 prompt section 已注册')
@@ -404,13 +902,27 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: (request) => handleRequest(request, (sessionId, signal, body) => btwService.ask(sessionId, body.question, signal, { provider: body.provider, model: body.model })),
     })
+    const disposeModelLock = ctx.connection.fetch.register({
+      path: MODEL_LOCK_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: (request) => handleRequest(request, (sessionId, signal, body) => runModelLock(body)),
+    })
+    const disposeRecapModels = ctx.connection.fetch.register({
+      path: RECAP_MODELS_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: (request) => handleRequest(request, (sessionId, signal, body) => recapModelsPayload(body)),
+    })
     return () => {
       void disposePredict()
       void disposeRecap()
       void disposeRecaps()
       void disposeProgress()
       void disposeBtw()
+      void disposeModelLock()
+      void disposeRecapModels()
     }
   }, 'wdx-relief: prediction, recap, progress and btw routes')
-  console.log(`[wdx-relief] 路由已注册：${ROUTE_PATH}、${RECAP_PATH}、${RECAPS_PATH}、${PROGRESS_PATH}、${BTW_PATH}`)
+  console.log(`[wdx-relief] 路由已注册：${ROUTE_PATH}、${RECAP_PATH}、${RECAPS_PATH}、${PROGRESS_PATH}、${BTW_PATH}、${MODEL_LOCK_PATH}、${RECAP_MODELS_PATH}`)
 }

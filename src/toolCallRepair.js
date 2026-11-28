@@ -11,6 +11,7 @@
  *   M3  tools/post-execute waterfall       add a no-op correction context
  *   M4  session/event + agent/turn-stopping silent no-op self-heal (inject + retry)
  *   M7  agent/pre-step                     one fork brief for inherited damage
+ *   M8  agent/request-error                retry a step whose tool arguments were invalid JSON
  *   M9  session surface replace           shadow damaged steps on the model-visible surface
  *
  * Hard rule: never break the host. Every listener is wrapped in try/catch and every
@@ -19,9 +20,11 @@
  */
 
 import {
+  buildArgumentRecoveryMessage,
   buildCorrectionMessage,
   buildDenyReason,
   mergeConfig,
+  scanArgumentFailure,
   scanAssistantText,
   scanToolArguments,
   scanToolResult,
@@ -80,10 +83,10 @@ function currentConfig(readConfig) {
  * Register one resource with Cordis effect semantics. A single failed
  * registration must not stop the other mechanisms.
  */
-function install(ctx, register) {
+function install(ctx, register, listenerOptions) {
   try {
     const factory = () => {
-      const dispose = register();
+      const dispose = register(listenerOptions);
       return typeof dispose === 'function' ? dispose : () => {};
     };
     if (ctx && typeof ctx.effect === 'function') {
@@ -485,6 +488,79 @@ export function installToolCallRepair(ctx, readConfig, log = () => {}) {
     }),
   );
 
+  /* M8 — recover a model step whose completed tool call carried invalid JSON.
+   *
+   * The adapter reports MALFORMED_RESPONSE, the host records only a failed
+   * attempt (no surface message), and the turn would close with an error. This
+   * listener owns the step instead: it appends one corrective runtime-context
+   * message to the log, then asks the host to retry so the very next request
+   * derives history that includes the correction. Appending before returning is
+   * what makes that retry different from the repeat that just failed.
+   *
+   * Registered first (`prepend`) so a configured provider retry policy cannot
+   * consume the failure with a bare backoff before the correction is written.
+   */
+  const argumentRecoveries = new Map(); // sessionId -> { turn, count }
+
+  install(
+    ctx,
+    (listenerOptions) =>
+      ctx.on(
+        'agent/request-error',
+        async function requestError(payload, next) {
+          try {
+            const config = cfgNow();
+            if (config.enabled !== true || config.recoverArguments !== true) return next();
+
+            const failure = payload && payload.failure;
+            const scan = scanArgumentFailure(failure);
+            if (scan.damaged !== true) return next();
+
+            const agent = (payload && payload.agent) || this || null;
+            const session = agent && agent.session;
+            if (!session || typeof session.append !== 'function') {
+              debug({ where: 'request-error.no-session', tool: scan.toolName });
+              return next();
+            }
+            const sessionId = typeof agent.id === 'string' ? agent.id : '';
+            if (!sessionId) return next();
+
+            const turn = typeof payload.turn === 'number' ? payload.turn : -1;
+            let state = argumentRecoveries.get(sessionId);
+            if (!state || state.turn !== turn) {
+              state = { turn, count: 0 };
+              argumentRecoveries.set(sessionId, state);
+            }
+            if (state.count >= config.maxCorrectionsPerTurn) {
+              debug({ where: 'request-error.capped', sessionId, turn, count: state.count });
+              return next();
+            }
+
+            const tier = state.count + 1;
+            const body = buildArgumentRecoveryMessage(failure, config, tier);
+            if (!body) return next();
+
+            session.append('user/message', pluginMessage(body, SOURCE_RUNTIME_CONTEXT), { surfaceOp: 'append' });
+            state.count = tier;
+            debug({
+              where: 'request-error.retry',
+              sessionId,
+              turn,
+              tier,
+              tool: scan.toolName,
+              detail: scan.detail,
+            });
+            return { kind: 'retry' };
+          } catch (error) {
+            debug({ where: 'request-error.error', message: String((error && error.message) || error) });
+            return next();
+          }
+        },
+        listenerOptions,
+      ),
+    { prepend: true },
+  );
+
   /* M7 — fork brief, once per forked session. */
   const briefed = new Set();
 
@@ -555,6 +631,7 @@ export function installToolCallRepair(ctx, readConfig, log = () => {}) {
     for (const [sessionId] of corrections) corrections.delete(sessionId);
     for (const [sessionId] of damagedSeqs) damagedSeqs.delete(sessionId);
     for (const [sessionId] of repairState) repairState.delete(sessionId);
+    for (const [sessionId] of argumentRecoveries) argumentRecoveries.delete(sessionId);
     for (const sessionId of briefed) briefed.delete(sessionId);
   };
 }

@@ -130,13 +130,17 @@ test('host plugin declares its route and config', () => {
   assert.equal(config.recapProgress.get(), true)
   assert.equal(config.recapStallSeconds.get(), 600)
   assert.equal(config.pendingTurns.get(), 3)
+  assert.equal(config.recapModel.get(), '')
   assert.equal(config.recapModelChain.get(), '')
+  assert.equal(config.modelLock.get(), true)
+  assert.equal(config.modelLockTag.get(), 'LOCAL')
   assert.equal(config.defaultTab.get(), 'recaps')
   assert.equal(config.verbosity.get(), 'low')
   assert.equal(config.writingStyle.get(), false)
   assert.equal(config.baseStyle.get(), 'default')
   assert.equal(config.customInstructions.get(), '')
   assert.equal(config.toolRepair.get(), true)
+  assert.equal(config.toolRepairJson.get(), true)
   assert.equal(config.toolRepairLang.get(), 'zh')
   assert.equal(config.toolRepairMaxCorrections.get(), 2)
   assert.equal(config.toolRepairDebugLog.get(), false)
@@ -145,7 +149,7 @@ test('host plugin declares its route and config', () => {
 test('apply mounts the tool-call repair listeners', () => {
   const host = createHostContext()
   apply(host.ctx, {})
-  for (const name of ['tools/pre-execute', 'tools/post-execute', 'session/event', 'agent/turn-stopping', 'agent/pre-step']) {
+  for (const name of ['tools/pre-execute', 'tools/post-execute', 'session/event', 'agent/turn-stopping', 'agent/pre-step', 'agent/request-error']) {
     assert.ok(host.listeners().includes(name), name)
   }
 })
@@ -657,6 +661,9 @@ test('client bundle registers the composer ghost prediction and settings page', 
     'sidebar.right.pane.tab',
     'conversation.input.overlay',
     'conversation.input.dock',
+    'sidebar.session.row.trailing',
+    'conversation.session.header.utilities',
+    'conversation.input.model.options',
     'plugins.bundle.config',
   ])
   assert.equal(tabTypes.length, 1)
@@ -708,10 +715,17 @@ test('client bundle registers the composer ghost prediction and settings page', 
 
   assert.equal(typeof client.BtwSection, 'function')
 
-  const config = registrations[4].options
+  // 设置页必须能读写新增的摘要模型 / 项目锁字段，否则改了下拉也保存不了。
+  const fields = modelFields[0] ?? []
+  for (const field of ['recapModel', 'recapModelChain', 'modelLock', 'modelLockTag']) {
+    assert.ok(fields.includes(field), field)
+  }
+
+  const configRegistration = registrations.find((entry) => entry.options.name === 'plugins.bundle.config')
+  const config = configRegistration.options
   assert.equal(config.key, 'dsh-wdx-relief')
   assert.equal(config.locale, 'wdx-relief')
-  assert.equal(typeof registrations[4].component, 'function')
+  assert.equal(typeof configRegistration.component, 'function')
   const injected = config.inject()
   const settings = injected.hooks.settings.getSnapshot()
   assert.equal(settings.enabled.text, 'true')
@@ -728,6 +742,7 @@ test('client bundle registers the composer ghost prediction and settings page', 
   assert.equal(settings.style.text, 'default')
   assert.equal(settings.customInstructions.text, '')
   assert.equal(settings.toolRepair.text, 'true')
+  assert.equal(settings.toolRepairJson.text, 'true')
   assert.equal(settings.toolRepairLang.text, 'zh')
   assert.equal(settings.toolRepairMaxCorrections.text, '2')
   assert.equal(typeof settings.toolRepairDebugLog.text, 'string')
@@ -778,6 +793,7 @@ test('bundle settings page exposes the tool-call guard controls', () => {
     recapStallSeconds: field('600'),
     pendingTurns: field('3'),
     recapActivity: field('false'),
+    recapModel: field(''),
     recapModelChain: field(''),
     defaultTab: field('recaps'),
     verbosity: field('low'),
@@ -786,6 +802,7 @@ test('bundle settings page exposes the tool-call guard controls', () => {
     style: field('default'),
     customInstructions: field(''),
     toolRepair: field('true'),
+    toolRepairJson: field('true'),
     toolRepairLang: field('zh'),
     toolRepairMaxCorrections: field('2'),
     toolRepairDebugLog: field('false'),
@@ -812,7 +829,7 @@ test('bundle settings page exposes the tool-call guard controls', () => {
     for (const child of node.children || []) walk(child)
   })(tree)
 
-  for (const key of ['features', 'turnLine', 'reply', 'toolRepair', 'recap', 'recapProgress', 'stallSeconds', 'recapActivity', 'modelChain', 'eli5', 'toolRepairLang', 'toolRepairMaxCorrections', 'toolRepairDebugLog', 'defaultTab']) {
+  for (const key of ['features', 'turnLine', 'reply', 'toolRepair', 'toolRepairJson', 'recap', 'recapProgress', 'stallSeconds', 'recapActivity', 'recapModel', 'recapModelGroup', 'modelChain', 'eli5', 'toolRepairLang', 'toolRepairMaxCorrections', 'toolRepairDebugLog', 'defaultTab']) {
     assert.ok(keys.includes(key), key)
   }
   for (const key of ['recapTiming', 'recapReasoning', 'recapPlacement', 'minTurns', 'cooldownTurns', 'similarity', 'maxWords', 'length', 'writing']) {
@@ -2176,8 +2193,8 @@ test('recap history empty/error/pending copy follows the actual switches and run
 
   assert.match(render([{ status: 'error', items: [], code: '' }], {}), /重试/)
   const routeMissing = render([{ status: 'error', items: [], code: 'route-missing' }], {})
-  assert.match(routeMissing, /回顾历史路由没加载/)
-  assert.doesNotMatch(routeMissing, /重试/)
+  assert.match(routeMissing, /回顾历史路由还没加载/)
+  assert.match(routeMissing, /重载插件/)
 
   const pendingItem = {
     sessionId: 's1', seq: 1, kind: 'question', turn: 1, at: 1700000000000,
@@ -2322,4 +2339,32 @@ test('progress digest keeps only the current interval idea and strips command pa
   assert.equal(client.progressIntervalText({
     turnStartedAt: 1000000, anchor: 1000000, windowFromMs: 1600000, windowToMs: 2200000,
   }, t), '1–20 分')
+})
+
+test('route JSON reader turns 404 and plain text into actionable errors', async () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+  const client = loaded.factory((id) => {
+    if (id === 'react') return { createElement() {}, useState() {}, useEffect() {}, useRef() {}, useLayoutEffect() {} }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+
+  await assert.rejects(
+    client.readRouteJson({ status: 404, text: async () => 'not found' }),
+    (error) => error.code === 'route-missing',
+  )
+  await assert.rejects(
+    client.readRouteJson({ status: 200, text: async () => 'not found' }),
+    (error) => error.code === 'invalid-json',
+  )
+  const parsed = await client.readRouteJson({
+    status: 200,
+    text: async () => JSON.stringify({ ok: true, data: { locks: [] } }),
+  })
+  // VM 里解析出来的对象原型不同，逐字段断言。
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.data.locks.length, 0)
 })

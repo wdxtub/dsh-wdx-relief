@@ -41,12 +41,53 @@ window.__ModuleLoader__.load({
     var RECAPS_PATH = '/api/wdx-relief/recaps'
     var PROGRESS_PATH = '/api/wdx-relief/progress'
     var BTW_PATH = '/api/wdx-relief/btw'
+    var MODEL_LOCK_PATH = '/api/wdx-relief/model-lock'
+    var RECAP_MODELS_PATH = '/api/wdx-relief/recap-models'
     var TOOLREPAIR_LANGS = ['zh', 'en']
     var MAX_CUSTOM_CHARS = 2000
     var SWITCH = primitives && primitives.Switch
     var MENU = primitives && primitives.Menu
     var CHEVRON = primitives && primitives.IconChevronDownOutlineRegular
     var SETTINGS_FORM = primitives && primitives.SettingsForm
+    /**
+     * 让 Host 重新加载本插件，不重启整个 DSH。
+     *
+     * DSH 的 HMR 会在「profile 重新组合」时替换文件已变化的已链接包；插件页的
+     * 启用开关正好走这条路。只做一次 enabled=true 的重写（值不变），不会停掉
+     * 别的插件；返回 application 用于区分「已生效」和「必须重启」。
+     */
+    async function reloadRuntimePlugin(ctx) {
+      var remote = null
+      try {
+        remote = ctx.get('remote')
+      } catch (error) {
+        remote = null
+      }
+      var manager = remote && remote.pluginManager
+      if (!manager || typeof manager.listPlugins !== 'function' || typeof manager.setPluginEnabled !== 'function') {
+        return { ok: false, code: 'no-manager' }
+      }
+      try {
+        var list = await manager.listPlugins()
+        var row = (list || []).filter(function (item) { return item && item.moduleName === 'dsh-wdx-relief' })[0]
+        if (!row) return { ok: false, code: 'not-found' }
+        if (row.readOnlyReason) return { ok: false, code: row.readOnlyReason }
+        var result = await manager.setPluginEnabled(row.entryId, true)
+        var application = result && result.application
+        if (application === 'applied') return { ok: true, application: application }
+        return {
+          ok: false,
+          code: application || 'unknown',
+          restartReason: result && result.restartReason,
+        }
+      } catch (error) {
+        return { ok: false, code: (error && error.code) || (error && error.message) || 'failed' }
+      }
+    }
+
+    /** 由 apply 填上，设置页拿它做「重载插件」按钮。 */
+    var pluginReload = null
+
     var SETTINGS_FORM_MODEL = primitives && primitives.SettingsFormModel
     var MARKDOWN = primitives && primitives.MarkdownText
     var DATA_ICON = primitives && primitives.IconDataOutlineRegular
@@ -243,6 +284,21 @@ window.__ModuleLoader__.load({
       return h('style', { 'data-plugin-css': NS + scope }, CSS)
     }
 
+    /** 项目模型锁的小标签和模型菜单行；只在用到它的组件挂载时注入。 */
+    var MODEL_LOCK_CSS = [
+      '.wdxr-lockPill{display:inline-flex;align-items:center;height:16px;padding:0 5px;margin:0 2px;border-radius:999px;font-size:10px;font-weight:600;letter-spacing:.06em;line-height:16px;white-space:nowrap;color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-bg-skeleton);border:1px solid var(--dsw-alias-border-l2);vertical-align:middle;flex:none}',
+      '.wdxr-lockRow{display:flex;flex-direction:column;gap:2px;width:100%;padding:8px 12px;border:0;background:transparent;text-align:left;cursor:pointer;color:var(--dsw-alias-label-primary);font:inherit}',
+      '@media (hover:hover){.wdxr-lockRow:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
+      '.wdxr-lockRow:disabled{cursor:default;opacity:.6}',
+      '.wdxr-lockRowMain{display:flex;align-items:center;gap:6px;font-size:12px;line-height:18px;min-width:0}',
+      '.wdxr-lockRowMain>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.wdxr-lockRowHint{font-size:11px;line-height:16px;color:var(--dsw-alias-label-caption)}',
+    ].join('')
+
+    function modelLockStyles() {
+      return h('style', { key: 'wdx-model-lock-css', 'data-plugin-css': NS + ':model-lock' }, MODEL_LOCK_CSS)
+    }
+
     // -------------------------------------------------------------- locale
 
     var zh = {
@@ -291,14 +347,54 @@ window.__ModuleLoader__.load({
       'settings.recapJobs.description': '本轮结束或停在等你回答、而后台任务还在跑时，读取它的最新输出并结合本轮上下文写成一条进度；没有新输出就不记',
       'settings.advanced': '高级（一般不用改）',
       'settings.advancedHide': '收起高级设置',
-      'settings.recapModelChain.title': '摘要模型链',
-      'settings.recapModelChain.description': '按顺序尝试 provider/model；留空自动挑便宜模型，全部失败退回当前默认模型',
-      'settings.recapModelChain.placeholder': 'deepseek-v4-flash, deepseek-chat',
+      'settings.group.recapModel': '摘要与进度模型',
+      'settings.recapModel.title': '摘要与进度模型',
+      'settings.recapModel.description': '语义摘要和进度共用；选完立即生效（不用点保存）。主模型失败时先用下面的备选，再退回本地摘要',
+      'settings.recapModel.fallbackTitle': '失败后备选（可选）',
+      'settings.recapModel.fallbackDescription': '主模型失败时再试它；不设置就直接退回本地摘要',
+      'settings.recapModel.noFallback': '不使用（失败直接本地）',
+      'settings.recapModel.noFallbackDesc': '主模型失败就直接退回本地摘要',
+      'settings.recapModel.customFallback': '自定义：{value}',
+      'settings.recapModel.planTitle': '实际使用顺序',
+      'settings.recapModel.loading': '正在读取模型目录…',
+      'settings.recapModel.empty': '暂无可用模型',
+      'settings.recapModel.unavailableShort': '模型目录不可用；先点重载插件，再不行重启 DSH',
+      'settings.recapModel.error': '读取失败：{reason}',
+      'settings.recapModel.routeMissing': 'Host 侧插件还没加载这段路由；点下面的「重载插件」即可，不用重启 DSH。',
+      'settings.recapModel.reload': '重载插件并重试（不用重启 DSH）',
+      'settings.recapModel.reloading': '正在重载插件…',
+      'settings.recapModel.reloadFailed': '自动重载没成功（{code}）；保存任意设置项，或重启 DSH 一次。',
+      'settings.recapModel.fallback': '以上都失败 → 本地摘要，不再换模型',
+      'settings.recapModel.lockNote': '锁定项目只用锁定模型，不受这里影响',
+      'settings.recapModel.instant': '即时生效',
+      'settings.recapModel.unavailable': '（不可用）',
+      'settings.recapModel.source.preferred': '首选',
+      'settings.recapModel.source.first': '目录第一个',
+      'settings.recapModel.source.chain': '备选',
+      'settings.recapModel.source.fallback': '默认兜底（目录不可用）',
+      'settings.recapModel.source.lock': '项目锁',
+      'settings.group.modelLock': '项目模型锁',
+      'settings.modelLock.title': '项目模型锁',
+      'settings.modelLock.description': '锁定的项目里只用锁定的模型：模型菜单里的切换会被拒绝，摘要、进度、预测、旁问也只用它',
+      'settings.modelLockTag.title': '锁标签文字',
+      'settings.modelLockTag.description': '侧边栏、标题栏和模型菜单里显示的标签，例如 LOCAL / PRIVATE / 本地',
+      'settings.modelLockTag.placeholder': 'LOCAL',
+      'settings.modelLock.hint': '在输入框的模型菜单里锁定当前项目；锁定后侧边栏、标题和菜单都会带标签。',
+      'lock.hint': '本项目已锁定模型，切换会被拒绝：{model}',
+      'lock.routeMissing': '模型锁路由还没加载；到设置页点「重载插件并重试」，不用重启 DSH',
+      'lock.menuTag': '锁',
+      'lock.menuLock': '锁定本项目模型',
+      'lock.menuLocked': '已锁定 · {name}',
+      'lock.menuLockHint': '锁定后不能切换模型；摘要、进度、预测、旁问也只用这一个模型',
+      'lock.menuLockedHint': '点一下解除；锁定期间不能切换模型，摘要、进度、预测、旁问也只用它',
+      'lock.noProject': '这个会话没有项目目录，无法锁定',
       'settings.btwHint': '提示：右侧 WDX Relief 面板的「旁问」Tab 可以直接问当前模型，底部可以选旁问模型；问答不会进入主上下文。',
       'settings.summary': '预测下一句，输入框上给一行实时进度；右侧面板按轮次看摘要、进度和待跟进，并可旁问且不污染上下文。',
       'reply.group.toolRepair': '工具调用守卫',
       'settings.toolRepair.title': '工具调用泄漏守卫',
       'settings.toolRepair.description': '模型把工具调用写成正文、这一步没有工具卡却正常结束时，当场检测并在同一轮内纠正重发',
+      'settings.toolRepairJson.title': '参数 JSON 损坏自动重发',
+      'settings.toolRepairJson.description': '工具调用的参数不是合法 JSON（被截断、混入思考标记）时，在同一轮里追加纠正并让模型分块重发；关掉后这类失败直接报错',
       'settings.toolRepairLang.title': '修复提示语言',
       'settings.toolRepairLang.description': '注入的纠正与拦截原因用中文还是英文',
       'settings.toolRepairLang.zh': '中文',
@@ -360,7 +456,7 @@ window.__ModuleLoader__.load({
       'panel.recapEmptyOff': '语义摘要和实时进度都已关闭；在插件设置里打开一个后才会记录',
       'panel.recapNoSession': '先打开一个会话',
       'panel.recapError': '回顾历史读取失败',
-      'panel.recapRouteMissing': '回顾历史路由没加载；重启 DSH 后再试',
+      'panel.recapRouteMissing': '回顾历史路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH',
       'panel.recapRetry': '重试',
       'panel.recapCount': '共 {count} 条',
       'panel.recapClear': '清空',
@@ -436,7 +532,7 @@ window.__ModuleLoader__.load({
       'btw.model': '模型',
       'btw.modelLoading': '加载模型…',
       'btw.modelHint': '旁问使用的模型，不改变主会话',
-      'btw.routeMissing': '旁问路由未加载；请重启 DSH 后再试。',
+      'btw.routeMissing': '旁问路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH。',
       'btw.errorNetwork': '请求失败：{reason}',
       'btw.errorRead': 'HTTP {status} · 读取响应失败',
       'btw.errorEmptyResponse': 'HTTP {status} · 空响应',
@@ -496,14 +592,54 @@ window.__ModuleLoader__.load({
       'settings.recapJobs.description': 'While a background job from this turn still runs after the turn ended or while you are answering, read its latest output and explain it in the turn context once per interval; nothing new means no entry',
       'settings.advanced': 'Advanced (rarely needed)',
       'settings.advancedHide': 'Hide advanced settings',
-      'settings.recapModelChain.title': 'Summary model chain',
-      'settings.recapModelChain.description': 'Try provider/model in order. Empty picks cheap models automatically, then falls back to the current default',
-      'settings.recapModelChain.placeholder': 'deepseek-v4-flash, deepseek-chat',
+      'settings.group.recapModel': 'Summary & progress model',
+      'settings.recapModel.title': 'Summary & progress model',
+      'settings.recapModel.description': 'One model for both the semantic recap and progress; changes apply immediately (no save needed). On failure it tries the fallback below, then local text',
+      'settings.recapModel.fallbackTitle': 'Fallback (optional)',
+      'settings.recapModel.fallbackDescription': 'Tried when the main model fails; unset means local text immediately',
+      'settings.recapModel.noFallback': 'No fallback (local text)',
+      'settings.recapModel.noFallbackDesc': 'Fall back to local text when the main model fails',
+      'settings.recapModel.customFallback': 'Custom: {value}',
+      'settings.recapModel.planTitle': 'Actual order',
+      'settings.recapModel.loading': 'Reading the model catalog…',
+      'settings.recapModel.empty': 'No available models',
+      'settings.recapModel.unavailableShort': 'Model catalog unavailable; try reloading the plugin first, then restart DSH',
+      'settings.recapModel.error': 'Could not read the catalog: {reason}',
+      'settings.recapModel.routeMissing': 'The Host plugin has not loaded this route yet; click "Reload plugin" below — no DSH restart needed.',
+      'settings.recapModel.reload': 'Reload plugin and retry (no restart)',
+      'settings.recapModel.reloading': 'Reloading plugin…',
+      'settings.recapModel.reloadFailed': 'Reload did not apply ({code}); save any setting, or restart DSH once.',
+      'settings.recapModel.fallback': 'All of the above fail → local summary, no model switch',
+      'settings.recapModel.lockNote': 'A locked project uses only its locked model; this chain does not apply',
+      'settings.recapModel.instant': 'Applies immediately',
+      'settings.recapModel.unavailable': ' (unavailable)',
+      'settings.recapModel.source.preferred': 'preferred',
+      'settings.recapModel.source.first': 'first in catalog',
+      'settings.recapModel.source.chain': 'fallback',
+      'settings.recapModel.source.fallback': 'default fallback (empty catalog)',
+      'settings.recapModel.source.lock': 'project lock',
       'settings.btwHint': 'Tip: the Aside tab in the WDX Relief panel asks the current model; pick a model at the bottom. The exchange never enters the model context.',
+      'settings.group.modelLock': 'Project model lock',
+      'settings.modelLock.title': 'Project model lock',
+      'settings.modelLock.description': 'Locked projects keep their model: switching is refused, and summaries, progress, prediction and aside questions use it too',
+      'settings.modelLockTag.title': 'Lock tag text',
+      'settings.modelLockTag.description': 'Tag shown in the sidebar, header and model menu, e.g. LOCAL / PRIVATE / OFFLINE',
+      'settings.modelLockTag.placeholder': 'LOCAL',
+      'settings.modelLock.hint': 'Lock the current project from the composer model menu; the sidebar, header and menu then show the tag.',
+      'lock.hint': 'This project is locked to a model; switching is refused: {model}',
+      'lock.routeMissing': 'The model-lock route is not loaded yet; use "Reload plugin and retry" in settings — no DSH restart needed',
+      'lock.menuTag': 'LOCK',
+      'lock.menuLock': 'Lock this project to its model',
+      'lock.menuLocked': 'Locked · {name}',
+      'lock.menuLockHint': 'Once locked, model switching is refused; summaries, progress, prediction and aside questions use this model only',
+      'lock.menuLockedHint': 'Click to unlock; while locked, model switching is refused and everything uses this model',
+      'lock.noProject': 'This session has no project directory to lock',
       'settings.summary': 'Predict the next message, keep a live progress line above the composer, and use the right panel for per-turn summaries, progress and follow-ups, and side questions that stay out of context.',
       'reply.group.toolRepair': 'Tool-call guard',
       'settings.toolRepair.title': 'Tool-call leak guard',
       'settings.toolRepair.description': 'When a tool call is written as text, produces no tool card, yet the turn closes normally: detect it and inject a correction in the same turn',
+      'settings.toolRepairJson.title': 'Resend on malformed argument JSON',
+      'settings.toolRepairJson.description': 'When a tool call\u2019s arguments are not valid JSON (truncated, or a reasoning marker slipped in), append a correction in the same turn and let the model resend in chunks; with it off, such failures surface as turn errors',
       'settings.toolRepairLang.title': 'Correction language',
       'settings.toolRepairLang.description': 'Use Chinese or English for injected corrections and denial reasons',
       'settings.toolRepairLang.zh': '中文',
@@ -565,7 +701,7 @@ window.__ModuleLoader__.load({
       'panel.recapEmptyOff': 'Semantic summaries and live progress are both off; turn on either in the plugin settings to record',
       'panel.recapNoSession': 'Open a session first',
       'panel.recapError': 'Could not read recap history',
-      'panel.recapRouteMissing': 'The recap history route is not loaded; restart DSH and try again',
+      'panel.recapRouteMissing': 'The recap history route is not loaded yet: the Host plugin lacks this code; use "Reload plugin and retry" in settings — no restart needed',
       'panel.recapRetry': 'Retry',
       'panel.recapCount': '{count} entries',
       'panel.recapClear': 'Clear',
@@ -641,7 +777,7 @@ window.__ModuleLoader__.load({
       'btw.model': 'Model',
       'btw.modelLoading': 'Loading models…',
       'btw.modelHint': 'Model for this aside; it does not change the main session',
-      'btw.routeMissing': 'The aside route is not loaded yet; restart DSH and try again.',
+      'btw.routeMissing': 'The aside route is not loaded yet: the Host plugin lacks this code; use "Reload plugin and retry" in settings — no restart needed.',
       'btw.errorNetwork': 'Request failed: {reason}',
       'btw.errorRead': 'HTTP {status} · could not read the response',
       'btw.errorEmptyResponse': 'HTTP {status} · empty response',
@@ -727,6 +863,59 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 摘要/进度模型目录与解析结果（设置页透明化用）。
+     * 失败抛错，由调用方展示为一行提示。
+     */
+    /**
+     * 解析 Host 路由的 JSON 响应。
+     * Host 侧插件代码没重载时，路由不存在，Web 服务器会回 404 纯文本 "not found"；
+     * 直接 response.json() 会把 `Unexpected token 'o'` 这种解析错误甩到界面上，
+     * 这里统一转成带 code 的错误，由调用方给出可操作提示。
+     */
+    async function readRouteJson(response) {
+      if (response.status === 404) {
+        var missing = new Error('route-missing')
+        missing.code = 'route-missing'
+        throw missing
+      }
+      var text = ''
+      try {
+        text = await response.text()
+      } catch (error) {
+        var unreadable = new Error('HTTP ' + response.status)
+        unreadable.code = 'unreadable-response'
+        throw unreadable
+      }
+      var payload = null
+      try {
+        payload = text === '' ? null : JSON.parse(text)
+      } catch (error) {
+        var invalid = new Error('HTTP ' + response.status + ' · ' + text.replace(/\s+/g, ' ').slice(0, 120))
+        invalid.code = 'invalid-json'
+        throw invalid
+      }
+      return payload
+    }
+
+    async function requestRecapModels(body) {
+      if (typeof fetch !== 'function') throw new Error('fetch is unavailable')
+      var response = await fetch(RECAP_MODELS_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body || {}),
+      })
+      var payload = await readRouteJson(response)
+      if (!payload || payload.ok !== true) {
+        var failure = payload && payload.error ? payload.error : {}
+        throw new Error(typeof failure.message === 'string' && failure.message !== ''
+          ? failure.message
+          : ('HTTP ' + response.status))
+      }
+      return payload.data || {}
+    }
+
+    /**
      * 一次旁问 RPC。
      * 返回 { items } / { unavailable } / { disabled }；网络或服务失败返回 { error }。
      */
@@ -751,7 +940,7 @@ window.__ModuleLoader__.load({
         return { error: true, message: trf(t, 'btw.errorNetwork', { reason: reason }, '请求失败：' + reason) }
       }
       if (response.status === 404) {
-        return { error: true, code: 'route-missing', message: tr(t, 'btw.routeMissing', '旁问路由未加载；请重启 DSH 后再试。') }
+        return { error: true, code: 'route-missing', message: tr(t, 'btw.routeMissing', '旁问路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH。') }
       }
       var text = ''
       try {
@@ -3513,7 +3702,7 @@ window.__ModuleLoader__.load({
         body = h('div', { key: 'error', className: 'wdxp-rows' }, [
           h('p', { key: 'message', className: 'wdxp-note' },
             state.code === 'route-missing'
-              ? tr(t, 'panel.recapRouteMissing', '回顾历史路由没加载；重启 DSH 后再试')
+              ? tr(t, 'panel.recapRouteMissing', '回顾历史路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH')
               : tr(t, 'panel.recapError', '回顾历史读取失败')),
           state.code === 'route-missing'
             ? null
@@ -3677,7 +3866,7 @@ window.__ModuleLoader__.load({
           setAsking(false)
           if (result.error) {
             var message = result.code === 'route-missing'
-              ? tr(t, 'btw.routeMissing', '旁问路由未加载；请重启 DSH 后再试。')
+              ? tr(t, 'btw.routeMissing', '旁问路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH。')
               : result.message || tr(t, 'btw.error', '旁问失败')
             updateItem(id, { status: 'error', error: message })
           } else {
@@ -4031,6 +4220,7 @@ window.__ModuleLoader__.load({
         numberField('pendingTurns', 3, 1, 20, 1),
         { field: 'recapActivity', format: booleanText, parse: parseBoolean },
         { field: 'recapJobs', format: booleanText, parse: parseBoolean },
+        textField('recapModel'),
         textField('recapModelChain'),
         choiceField('defaultTab', DEFAULT_TAB_VALUES, 'recaps'),
         choiceField('verbosity', VERBOSITY_OPTIONS, 'low'),
@@ -4056,7 +4246,10 @@ window.__ModuleLoader__.load({
             return value === '' ? { kind: 'clear' } : { kind: 'set', value: value }
           },
         },
+        { field: 'modelLock', format: booleanText, parse: parseBoolean },
+        textField('modelLockTag'),
         { field: 'toolRepair', format: booleanText, parse: parseBoolean },
+        { field: 'toolRepairJson', format: booleanText, parse: parseBoolean },
         choiceField('toolRepairLang', TOOLREPAIR_LANGS, 'zh'),
         numberField('toolRepairMaxCorrections', 2, 0, 10, 1),
         { field: 'toolRepairDebugLog', format: booleanText, parse: parseBoolean },
@@ -4080,6 +4273,7 @@ window.__ModuleLoader__.load({
           style: model.field('style'),
           customInstructions: model.field('customInstructions'),
           toolRepair: model.field('toolRepair'),
+          toolRepairJson: model.field('toolRepairJson'),
           toolRepairLang: model.field('toolRepairLang'),
           toolRepairMaxCorrections: model.field('toolRepairMaxCorrections'),
           toolRepairDebugLog: model.field('toolRepairDebugLog'),
@@ -4281,6 +4475,22 @@ window.__ModuleLoader__.load({
       var setLineAdvanced = lineAdvancedState[1]
       var toolAdvanced = toolAdvancedState[0]
       var setToolAdvanced = toolAdvancedState[1]
+      // 摘要/进度模型目录：进设置页时拉一次，改选择时按草稿重新解析，让「实际用哪个」可见。
+      var recapModelsState = useState(null)
+      var recapModels = recapModelsState[0]
+      var setRecapModels = recapModelsState[1]
+      var recapModelsLoadingState = useState(true)
+      var recapModelsLoading = recapModelsLoadingState[0]
+      var setRecapModelsLoading = recapModelsLoadingState[1]
+      var recapModelsErrorState = useState(null)
+      var recapModelsError = recapModelsErrorState[0]
+      var setRecapModelsError = recapModelsErrorState[1]
+      var recapReloadingState = useState(false)
+      var recapReloading = recapReloadingState[0]
+      var setRecapReloading = recapReloadingState[1]
+      var recapReloadResultState = useState(null)
+      var recapReloadResult = recapReloadResultState[0]
+      var setRecapReloadResult = recapReloadResultState[1]
       var disabled = state.writable === false || state.saving === true
       var emptyField = { text: '', overridden: false, invalid: false }
       var enabled = state.enabled || emptyField
@@ -4290,7 +4500,8 @@ window.__ModuleLoader__.load({
       var pendingTurns = state.pendingTurns || emptyField
       var recapActivity = state.recapActivity || emptyField
       var recapJobs = state.recapJobs || emptyField
-      var recapModelChain = state.recapModelChain || emptyField
+      var modelLock = state.modelLock || emptyField
+      var modelLockTag = state.modelLockTag || emptyField
       var defaultTab = state.defaultTab || emptyField
       var verbosity = state.verbosity || emptyField
       var actionable = state.actionable || emptyField
@@ -4298,9 +4509,82 @@ window.__ModuleLoader__.load({
       var style = state.style || emptyField
       var customInstructions = state.customInstructions || emptyField
       var toolRepair = state.toolRepair || emptyField
+      var toolRepairJson = state.toolRepairJson || emptyField
       var toolRepairLang = state.toolRepairLang || emptyField
       var toolRepairMaxCorrections = state.toolRepairMaxCorrections || emptyField
       var toolRepairDebugLog = state.toolRepairDebugLog || emptyField
+
+      function recapErrorMessage(error) {
+        if (error && error.code === 'route-missing') {
+          return tr(t, 'settings.recapModel.routeMissing', 'Host 侧插件还没加载这段路由；点下面的「重载插件」即可，不用重启 DSH。')
+        }
+        return String((error && error.message) || error)
+      }
+
+      /**
+       * 摘要/进度模型是「选完立刻生效」的控件：不走设置表单的保存按钮，
+       * 直接写 Host 的本地偏好（recap-model.json），所以不会出现「选了但
+       * 保存没带上这个字段，刷新又回到原来的」。
+       */
+      function applyRecapModel(next) {
+        var model = next && typeof next.model === 'string' ? next.model : (recapModels ? recapModels.preferred : '')
+        var chain = next && typeof next.chain === 'string' ? next.chain : (recapModels ? recapModels.chain : '')
+        setRecapModelsLoading(true)
+        requestRecapModels({ action: 'set', model: model || '', chain: chain || '' }).then(function (data) {
+          setRecapModels(data)
+          setRecapModelsError(null)
+          setRecapModelsLoading(false)
+        }).catch(function (error) {
+          setRecapModelsError(recapErrorMessage(error))
+          setRecapModelsLoading(false)
+        })
+      }
+
+      function loadRecapModels(attempt) {
+        var tries = typeof attempt === 'number' ? attempt : 0
+        setRecapModelsLoading(true)
+        requestRecapModels({ action: 'catalog' }).then(function (data) {
+          setRecapModels(data)
+          setRecapModelsError(null)
+          setRecapModelsLoading(false)
+        }).catch(function (error) {
+          // Host 插件刚重载时路由会短暂 404，隔一会儿再试，不让用户反复点。
+          if (tries < 3) {
+            setTimeout(function () { loadRecapModels(tries + 1) }, 700)
+            return
+          }
+          setRecapModelsError(recapErrorMessage(error))
+          setRecapModelsLoading(false)
+        })
+      }
+
+      /**
+       * 重载 Host 侧插件：DSH 的 HMR 会在 profile 重新组合时替换文件已变化的
+       * 已链接包，插件页的启用开关就走这条路。整个 DSH 不用退出。
+       */
+      function reloadRecapPlugin() {
+        if (typeof pluginReload !== 'function' || recapReloading) return
+        setRecapReloading(true)
+        setRecapReloadResult(null)
+        var pending = pluginReload()
+        pending.then(function (result) {
+          setRecapReloading(false)
+          if (!result || result.ok !== true) {
+            var code = result && result.code ? String(result.code) : 'unknown'
+            setRecapReloadResult(trf(t, 'settings.recapModel.reloadFailed', { code: code },
+              '自动重载没成功（{code}）；保存任意设置项，或重启 DSH 一次。'))
+            return
+          }
+          loadRecapModels(0)
+        }).catch(function (error) {
+          setRecapReloading(false)
+          setRecapReloadResult(String((error && error.message) || error))
+        })
+      }
+
+      useEffect(function () {
+        loadRecapModels(0)
+      }, [])
 
       function edit(name, value) {
         if (typeof props.edit === 'function') props.edit(name, value)
@@ -4330,6 +4614,135 @@ window.__ModuleLoader__.load({
           ]),
         }
       })
+
+      function recapSourceLabel(source) {
+        var labels = {
+          preferred: tr(t, 'settings.recapModel.source.preferred', '首选'),
+          first: tr(t, 'settings.recapModel.source.first', '目录第一个'),
+          chain: tr(t, 'settings.recapModel.source.chain', '备选'),
+          fallback: tr(t, 'settings.recapModel.source.fallback', '默认兜底（目录不可用）'),
+          lock: tr(t, 'settings.recapModel.source.lock', '项目锁'),
+        }
+        return labels[source] || source
+      }
+
+      var recapGroups = recapModels && Array.isArray(recapModels.groups) ? recapModels.groups : []
+      var recapPlan = recapModels && Array.isArray(recapModels.plan) ? recapModels.plan : []
+      var recapChoiceOptions = []
+      for (var recapGroupIndex = 0; recapGroupIndex < recapGroups.length; recapGroupIndex += 1) {
+        var recapGroup = recapGroups[recapGroupIndex]
+        if (!recapGroup || !Array.isArray(recapGroup.models)) continue
+        for (var recapModelIndex = 0; recapModelIndex < recapGroup.models.length; recapModelIndex += 1) {
+          var recapEntry = recapGroup.models[recapModelIndex]
+          if (!recapEntry || typeof recapEntry.id !== 'string') continue
+          var recapId = recapGroup.id + '/' + recapEntry.id
+          var recapName = recapEntry.name || recapEntry.id
+          var recapProviderName = recapGroup.name || recapGroup.id
+          recapChoiceOptions.push({
+            id: recapId,
+            // 同一个模型名可能挂在多个 provider 下，触发按钮上也带上 provider。
+            text: recapName + ' · ' + recapProviderName,
+            label: h('span', { className: 'wdxs-item' }, [
+              h('span', { key: 'name', className: 'wdxs-itemName' }, recapName),
+              h('span', { key: 'desc', className: 'wdxs-itemDesc' }, recapProviderName),
+            ]),
+          })
+        }
+      }
+
+      var recapModelOptions = recapChoiceOptions.slice()
+      var savedRecapModel = recapModels && typeof recapModels.preferred === 'string' ? recapModels.preferred : ''
+      var savedRecapKnown = recapModelOptions.some(function (option) { return option.id === savedRecapModel })
+      if (savedRecapModel !== '' && !savedRecapKnown) {
+        recapModelOptions.push({
+          id: savedRecapModel,
+          text: savedRecapModel + tr(t, 'settings.recapModel.unavailable', '（不可用）'),
+          label: savedRecapModel,
+        })
+      }
+      var recapModelPlaceholder = recapModelsLoading
+        ? tr(t, 'settings.recapModel.loading', '正在读取模型目录…')
+        : recapModelsError !== null
+          ? tr(t, 'settings.recapModel.unavailableShort', '模型目录不可用；先点重载插件，再不行重启 DSH')
+          : tr(t, 'settings.recapModel.empty', '暂无可用模型')
+      if (recapModelOptions.length === 0) {
+        recapModelOptions = [{ id: '', text: recapModelPlaceholder, label: recapModelPlaceholder }]
+      }
+      // 没有保存过就默认选目录里的第一个；选了就钉住，不再有「自动」。
+      // Host 解析出来的首选（可能是目录第一个）优先，保证显示就是实际生效的。
+      var effectivePreferred = recapPlan.length > 0 ? recapPlan[0].provider + '/' + recapPlan[0].model : ''
+      var recapModelValue = savedRecapModel !== ''
+        ? savedRecapModel
+        : (effectivePreferred || (recapChoiceOptions[0] ? recapChoiceOptions[0].id : ''))
+      var recapModelDisabled = disabled || recapChoiceOptions.length === 0
+
+      var recapNoFallbackLabel = tr(t, 'settings.recapModel.noFallback', '不使用（失败直接本地）')
+      var recapChainText = recapModels && typeof recapModels.chain === 'string' ? recapModels.chain : ''
+      var recapFallbackOptions = [{
+        id: '',
+        text: recapNoFallbackLabel,
+        label: h('span', { className: 'wdxs-item' }, [
+          h('span', { key: 'name', className: 'wdxs-itemName' }, recapNoFallbackLabel),
+          h('span', { key: 'desc', className: 'wdxs-itemDesc' }, tr(t, 'settings.recapModel.noFallbackDesc', '主模型失败就直接退回本地摘要')),
+        ]),
+      }].concat(recapChoiceOptions)
+      var recapFallbackKnown = recapFallbackOptions.some(function (option) { return option.id === recapChainText })
+      if (recapChainText !== '' && !recapFallbackKnown) {
+        recapFallbackOptions.push({
+          id: recapChainText,
+          text: trf(t, 'settings.recapModel.customFallback', { value: recapChainText }, '自定义：{value}'),
+          label: recapChainText,
+        })
+      }
+
+      var recapPlanRows = recapPlan.map(function (entry, index) {
+        return h('li', {
+          key: String(index) + ':' + entry.provider + '/' + entry.model,
+          style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'baseline' },
+        }, [
+          h('span', { key: 'index', style: { color: 'var(--dsw-alias-label-caption)' } }, String(index + 1) + '.'),
+          h('span', { key: 'name' }, entry.name || entry.model),
+          h('span', { key: 'meta', style: { color: 'var(--dsw-alias-label-caption)' } },
+            '· ' + (entry.providerName || entry.provider) + ' · ' + recapSourceLabel(entry.source)),
+        ])
+      })
+      var recapPlanPreview = h('div', {
+        key: 'recapModelPreview',
+        className: 'wdxs-desc',
+        style: { paddingBottom: '16px' },
+      }, [
+        h('span', { key: 'title', style: { display: 'block', fontWeight: '600' } }, [
+          tr(t, 'settings.recapModel.planTitle', '实际使用顺序'),
+          h('span', { key: 'instant', style: { marginLeft: '6px', fontWeight: '400', color: 'var(--dsw-alias-label-caption)' } },
+            tr(t, 'settings.recapModel.instant', '即时生效')),
+        ]),
+        recapModelsLoading
+          ? h('span', { key: 'loading', style: { display: 'block' } }, tr(t, 'settings.recapModel.loading', '正在读取模型目录…'))
+          : recapModelsError !== null
+            ? h('div', { key: 'error', style: { display: 'block' } }, [
+                h('span', { key: 'text', style: { display: 'block' } }, trf(t, 'settings.recapModel.error', { reason: recapModelsError }, '读取失败：' + recapModelsError)),
+                typeof pluginReload === 'function'
+                  ? h('button', {
+                      key: 'reload',
+                      type: 'button',
+                      className: 'wdxs-reset',
+                      style: { marginTop: '4px' },
+                      disabled: recapReloading,
+                      onClick: reloadRecapPlugin,
+                    }, recapReloading
+                      ? tr(t, 'settings.recapModel.reloading', '正在重载插件…')
+                      : tr(t, 'settings.recapModel.reload', '重载插件并重试（不用重启 DSH）'))
+                  : null,
+                recapReloadResult
+                  ? h('span', { key: 'reloadResult', style: { display: 'block', color: 'var(--dsw-alias-label-tertiary)' } }, recapReloadResult)
+                  : null,
+              ])
+            : recapPlanRows.length === 0
+              ? h('span', { key: 'empty', style: { display: 'block' } }, tr(t, 'settings.recapModel.empty', '暂无可用模型'))
+              : h('ol', { key: 'plan', style: { display: 'flex', flexDirection: 'column', gap: '2px', margin: '4px 0', padding: 0, listStyle: 'none' } }, recapPlanRows),
+        h('span', { key: 'fallback', style: { display: 'block' } }, tr(t, 'settings.recapModel.fallback', '以上都失败 → 本地摘要，不再换模型')),
+        h('span', { key: 'lockNote', style: { display: 'block', color: 'var(--dsw-alias-label-caption)' } }, tr(t, 'settings.recapModel.lockNote', '锁定项目只用锁定模型，不受这里影响')),
+      ])
 
       var formLabels = {
         unavailable: tr(t, 'form.unavailable', '配置暂不可用。'),
@@ -4382,6 +4795,31 @@ window.__ModuleLoader__.load({
               className: 'wdxs-desc',
               style: { paddingBottom: '16px' },
             }, tr(t, 'settings.btwHint', '提示：右侧 WDX Relief 面板的「旁问」Tab 可以直接问当前模型，底部可以选旁问模型；问答不会进入主上下文。')),
+          ]),
+          h('div', { key: 'modelLock', className: 'wdxs-group' }, [
+            h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.group.modelLock', '项目模型锁')),
+            h(ToggleField, {
+              key: 'modelLock',
+              t: t,
+              title: tr(t, 'settings.modelLock.title', '项目模型锁'),
+              description: tr(t, 'settings.modelLock.description', ''),
+              field: modelLock,
+              disabled: disabled,
+              onChange: function (next) { edit('modelLock', String(next)) },
+              onReset: function () { reset('modelLock') },
+            }),
+            h(TextField, {
+              key: 'modelLockTag',
+              t: t,
+              title: tr(t, 'settings.modelLockTag.title', '锁标签文字'),
+              description: tr(t, 'settings.modelLockTag.description', ''),
+              placeholder: tr(t, 'settings.modelLockTag.placeholder', 'LOCAL'),
+              field: modelLockTag,
+              disabled: disabled,
+              onChange: function (next) { edit('modelLockTag', next) },
+              onReset: function () { reset('modelLockTag') },
+            }),
+            h('div', { key: 'hint', className: 'wdxs-desc', style: { paddingBottom: '16px' } }, tr(t, 'settings.modelLock.hint', '在输入框的模型菜单里锁定当前项目；锁定后侧边栏、标题和菜单都会带标签。')),
           ]),
           h('div', { key: 'turnLine', className: 'wdxs-group' }, [
             h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.turnLine', '输入框上的一行')),
@@ -4461,19 +4899,36 @@ window.__ModuleLoader__.load({
                     onChange: function (next) { edit('pendingTurns', next) },
                     onReset: function () { reset('pendingTurns') },
                   }),
-                  h(TextField, {
-                    key: 'modelChain',
-                    t: t,
-                    title: tr(t, 'settings.recapModelChain.title', '摘要模型链'),
-                    description: tr(t, 'settings.recapModelChain.description', ''),
-                    placeholder: tr(t, 'settings.recapModelChain.placeholder', 'deepseek-v4-flash, deepseek-chat'),
-                    field: recapModelChain,
-                    disabled: disabled,
-                    onChange: function (next) { edit('recapModelChain', next) },
-                    onReset: function () { reset('recapModelChain') },
-                  }),
                 ])
               : null,
+          ]),
+          h('div', { key: 'recapModelGroup', className: 'wdxs-group' }, [
+            h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.group.recapModel', '摘要与进度模型')),
+            h(SelectField, {
+              key: 'recapModel',
+              t: t,
+              title: tr(t, 'settings.recapModel.title', '摘要与进度模型'),
+              description: tr(t, 'settings.recapModel.description', ''),
+              options: recapModelOptions,
+              value: recapModelValue,
+              overridden: recapModels !== null && recapModels.saved === true,
+              disabled: recapModelDisabled || recapModelsLoading,
+              onChange: function (next) { applyRecapModel({ model: next }) },
+              onReset: function () { applyRecapModel({ model: '' }) },
+            }),
+            recapPlanPreview,
+            h(SelectField, {
+              key: 'modelChain',
+              t: t,
+              title: tr(t, 'settings.recapModel.fallbackTitle', '失败后备选（可选）'),
+              description: tr(t, 'settings.recapModel.fallbackDescription', '主模型失败时再试它；不设置就直接退回本地摘要'),
+              options: recapFallbackOptions,
+              value: recapChainText,
+              overridden: recapModels !== null && typeof recapModels.chain === 'string' && recapModels.chain !== '',
+              disabled: disabled || recapModelsLoading,
+              onChange: function (next) { applyRecapModel({ chain: next }) },
+              onReset: function () { applyRecapModel({ chain: '' }) },
+            }),
           ]),
           h('div', { key: 'toolRepair', className: 'wdxs-group' }, [
             h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'reply.group.toolRepair', '工具调用守卫')),
@@ -4486,6 +4941,16 @@ window.__ModuleLoader__.load({
               disabled: disabled,
               onChange: function (next) { edit('toolRepair', String(next)) },
               onReset: function () { reset('toolRepair') },
+            }),
+            h(ToggleField, {
+              key: 'toolRepairJson',
+              t: t,
+              title: tr(t, 'settings.toolRepairJson.title', '参数 JSON 损坏自动重发'),
+              description: tr(t, 'settings.toolRepairJson.description', ''),
+              field: toolRepairJson,
+              disabled: disabled || toolRepair.text === 'false',
+              onChange: function (next) { edit('toolRepairJson', String(next)) },
+              onReset: function () { reset('toolRepairJson') },
             }),
             h('button', {
               key: 'advanced',
@@ -4602,6 +5067,8 @@ window.__ModuleLoader__.load({
     var inject = ['slots', 'configForms', 'locale', 'sidebarRight', 'sidebarRightTabs', 'modelDirectories', 'sessions']
 
     function apply(ctx) {
+      pluginReload = function () { return reloadRuntimePlugin(ctx) }
+
       ctx.effect(function () {
         return ctx.locale.register(NS, { zh: zh, en: en })
       }, 'wdx-relief: dictionaries')
@@ -4619,6 +5086,294 @@ window.__ModuleLoader__.load({
       }
 
       var boundT = typeof ctx.locale.bind === 'function' ? ctx.locale.bind(NS) : function (key) { return key }
+
+      // ------------------------------------------------------ model lock
+
+      var modelLockClient = createModelLockClient()
+
+      /** 会话列表快照：byId[sessionId].cwd 就是项目目录（Host 侧列表自带）。 */
+      function sessionListSnapshot() {
+        try {
+          var store = ctx.sessions && ctx.sessions.list
+          if (!store) return null
+          var snapshot = typeof store.getSnapshot === 'function' ? store.getSnapshot() : store.value
+          return snapshot && snapshot.byId ? snapshot : null
+        } catch (error) {
+          return null
+        }
+      }
+
+      function sessionCwdOf(sessionId) {
+        if (typeof sessionId !== 'string' || sessionId === '') return ''
+        var snapshot = sessionListSnapshot()
+        var row = snapshot && snapshot.byId ? snapshot.byId[sessionId] : null
+        return row && typeof row.cwd === 'string' ? row.cwd : ''
+      }
+
+      /** 锁列表或会话列表变化时重渲染；两边的 store 都支持 subscribe/getSnapshot。 */
+      function useLockRevision() {
+        var state = useState(0)
+        var bump = state[1]
+        useEffect(function () {
+          function notify() { bump(function (value) { return value + 1 }) }
+          var disposeLock = modelLockClient.subscribe(notify)
+          var disposeSessions = null
+          try {
+            var sessionsStore = ctx.sessions && ctx.sessions.list
+            if (sessionsStore && typeof sessionsStore.subscribe === 'function') disposeSessions = sessionsStore.subscribe(notify)
+          } catch (error) {
+            disposeSessions = null
+          }
+          return function () {
+            disposeLock()
+            if (typeof disposeSessions === 'function') disposeSessions()
+          }
+        }, [])
+      }
+
+      /** 当前会话命中的锁；没有项目目录或没锁都返回 null。 */
+      function useSessionLock(sessionId) {
+        useLockRevision()
+        var cwd = sessionCwdOf(sessionId)
+        return { cwd: cwd, lock: cwd === '' ? null : modelLockClient.lockForPath(cwd) }
+      }
+
+      function modelStateOf(sessionId) {
+        try {
+          var directories = ctx.modelDirectories
+          var directory = directories && typeof directories.directoryFor === 'function' ? directories.directoryFor(sessionId) : null
+          var store = directory && directory.store ? directory.store.getSnapshot() : null
+          return store || null
+        } catch (error) {
+          return null
+        }
+      }
+
+      /** 项目模型锁的标签：侧边栏会话行和会话标题后都用它。 */
+      function LockPill(props) {
+        var t = props.t
+        var hint = trf(t, 'lock.hint', { model: props.model }, '本项目已锁定模型，切换会被拒绝：' + props.model)
+        return h('span', {
+          className: 'wdxr-lockPill',
+          title: hint,
+          'data-wdx-lock-tag': props.tag,
+        }, props.tag)
+      }
+
+      function SessionLockTag(props) {
+        var t = props && props.t
+        var info = useSessionLock(props && props.sessionId)
+        if (info.lock === null) return null
+        return h(React.Fragment, null,
+          modelLockStyles(),
+          h(LockPill, {
+            key: 'pill',
+            t: t,
+            tag: typeof info.lock.tag === 'string' && info.lock.tag !== '' ? info.lock.tag : 'LOCAL',
+            model: info.lock.provider + '/' + info.lock.model,
+          }))
+      }
+
+      function HeaderLockTag(props) {
+        var t = props && props.t
+        var sessionId = props && typeof props.sessionId === 'string' && props.sessionId !== ''
+          ? props.sessionId
+          : (props && typeof props.lineageSessionId === 'string' ? props.lineageSessionId : '')
+        var info = useSessionLock(sessionId)
+        if (info.lock === null) return null
+        return h(React.Fragment, null,
+          modelLockStyles(),
+          h(LockPill, {
+            key: 'pill',
+            t: t,
+            tag: typeof info.lock.tag === 'string' && info.lock.tag !== '' ? info.lock.tag : 'LOCAL',
+            model: info.lock.provider + '/' + info.lock.model,
+          }))
+      }
+
+      /**
+       * 模型菜单根页里的「项目模型锁」开关：锁到当前会话模型 / 解除。
+       * 锁定后 Host 会拒绝一切 session.selectModel 的切换，摘要、预测、旁问
+       * 也改用锁定的模型。
+       */
+      function ModelLockMenuItem(props) {
+        var t = props && props.t
+        var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+        var locked = props && props.locked === true
+        var info = useSessionLock(sessionId)
+        var busyState = useState(false)
+        var busy = busyState[0]
+        var setBusy = busyState[1]
+
+        // 菜单打开时顺手刷新一次锁列表，别的窗口/页面改过锁也能马上对齐。
+        useEffect(function () { modelLockClient.refresh() }, [])
+
+        var lock = info.lock
+        var tag = lock && typeof lock.tag === 'string' && lock.tag !== '' ? lock.tag : 'LOCAL'
+        var modelName = ''
+        if (lock) {
+          var menuState = modelStateOf(sessionId)
+          modelName = modelNameOf(menuState, { provider: lock.provider, model: lock.model }) || lock.model
+        }
+
+        function toggle() {
+          if (sessionId === '' || busy || locked) return
+          setBusy(true)
+          var action = lock ? 'unlock' : 'lock'
+          modelLockClient.change(sessionId, action).then(function () {
+            setBusy(false)
+          }).catch(function (error) {
+            setBusy(false)
+            var message = error && error.code === 'route-missing'
+              ? tr(t, 'lock.routeMissing', '模型锁路由还没加载；到设置页点「重载插件并重试」，不用重启 DSH。')
+              : String((error && error.message) || error)
+            if (typeof props.reportFailure === 'function') props.reportFailure(message)
+          })
+        }
+
+        if (sessionId === '') return null
+        if (info.cwd === '') {
+          return h(React.Fragment, null,
+            modelLockStyles(),
+            h('div', { className: 'wdxr-lockRow', style: { cursor: 'default' } }, [
+              h('span', { key: 'main', className: 'wdxr-lockRowMain' }, tr(t, 'lock.noProject', '这个会话没有项目目录，无法锁定')),
+            ]))
+        }
+
+        return h(React.Fragment, null,
+          modelLockStyles(),
+          h('button', {
+            key: 'lock',
+            type: 'button',
+            role: 'switch',
+            'aria-checked': lock !== null,
+            disabled: locked || busy,
+            className: 'wdxr-lockRow',
+            onClick: toggle,
+          }, [
+            h('span', { key: 'main', className: 'wdxr-lockRowMain' }, [
+              h('span', { key: 'tag', className: 'wdxr-lockPill' }, lock ? tag : tr(t, 'lock.menuTag', 'LOCK')),
+              h('span', { key: 'title' }, lock
+                ? trf(t, 'lock.menuLocked', { name: modelName, tag: tag }, '已锁定 · ' + modelName)
+                : tr(t, 'lock.menuLock', '锁定本项目模型')),
+            ]),
+            h('span', { key: 'hint', className: 'wdxr-lockRowHint' }, lock
+              ? tr(t, 'lock.menuLockedHint', '点一下解除；锁定期间不能切换模型，摘要、预测、旁问也只用它')
+              : tr(t, 'lock.menuLockHint', '锁定后不能切换模型，摘要、预测、旁问也只用这一个模型')),
+          ]))
+      }
+
+      function createModelLockClient() {
+        var snapshot = { loaded: false, locks: [] }
+        var listeners = new Set()
+
+        function normalizeLockPath(value) {
+          if (typeof value !== 'string') return ''
+          var text = value.trim().replace(/\\/g, '/')
+          while (text.length > 1 && text.endsWith('/')) text = text.slice(0, -1)
+          return text
+        }
+
+        function covers(child, parent) {
+          var target = normalizeLockPath(child)
+          var root = normalizeLockPath(parent)
+          if (target === '' || root === '') return false
+          if (target === root) return true
+          return target.startsWith(root + '/')
+        }
+
+        function lockForPath(cwd) {
+          var target = normalizeLockPath(cwd)
+          if (target === '') return null
+          var best = null
+          for (var index = 0; index < snapshot.locks.length; index += 1) {
+            var entry = snapshot.locks[index]
+            if (!covers(target, entry.path)) continue
+            if (best === null || entry.path.length > best.path.length) best = entry
+          }
+          return best
+        }
+
+        function notify() {
+          listeners.forEach(function (listener) {
+            try {
+              listener()
+            } catch (error) {
+              // 单个订阅者报错不影响其他组件刷新。
+            }
+          })
+        }
+
+        function adopt(locks) {
+          var next = []
+          if (Array.isArray(locks)) {
+            for (var index = 0; index < locks.length; index += 1) {
+              var item = locks[index]
+              if (!item || typeof item.path !== 'string' || typeof item.provider !== 'string' || typeof item.model !== 'string') continue
+              var projectPath = normalizeLockPath(item.path)
+              if (projectPath === '') continue
+              next.push({
+                path: projectPath,
+                provider: item.provider,
+                model: item.model,
+                tag: typeof item.tag === 'string' && item.tag.trim() !== '' ? item.tag.trim() : 'LOCAL',
+              })
+            }
+          }
+          snapshot = { loaded: true, locks: next }
+          notify()
+        }
+
+        function request(payload) {
+          if (typeof fetch !== 'function') return Promise.reject(new Error('fetch is unavailable'))
+          return fetch(MODEL_LOCK_PATH, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          }).then(readRouteJson)
+        }
+
+        function refresh() {
+          return request({ action: 'locks' }).then(function (body) {
+            if (body && body.ok === true && body.data && Array.isArray(body.data.locks)) adopt(body.data.locks)
+            else adopt([])
+          }).catch(function () {
+            adopt([])
+          })
+        }
+
+        function change(sessionId, action) {
+          return request({ action: action, sessionId: sessionId }).then(function (body) {
+            if (!body || body.ok !== true) {
+              var failure = body && body.error ? body.error : {}
+              var message = typeof failure.message === 'string' && failure.message !== '' ? failure.message : 'model lock failed'
+              throw new Error(message)
+            }
+            return refresh().then(function () { return body.data || null })
+          })
+        }
+
+        refresh()
+        try {
+          if (typeof ctx.effect === 'function' && typeof ctx.on === 'function') {
+            ctx.effect(function () { return ctx.on('connection/reset', function () { refresh() }) }, 'wdx-relief: model lock refresh')
+          }
+        } catch (error) {
+          // 老版本客户端没有这个事件，锁列表下次打开菜单时会刷新。
+        }
+        return {
+          subscribe: function (listener) {
+            listeners.add(listener)
+            return function () { listeners.delete(listener) }
+          },
+          getSnapshot: function () { return snapshot },
+          refresh: refresh,
+          change: change,
+          lockForPath: lockForPath,
+        }
+      }
+
 
       /** 打开右侧 WDX Relief 面板；params 可选，用来落到指定筛选。 */
       function openReliefTab(params) {
@@ -4793,6 +5548,44 @@ window.__ModuleLoader__.load({
 
       registerTurnLine('conversation.input.dock', 'wdx-turn-line-above')
 
+      // 项目模型锁：侧边栏每个会话行、标题栏、模型菜单根页各一处。
+      // 锁本身由 Host 强约束，这里只负责显示和开关，避免 UI 和实际路由不一致。
+      ctx.slots.inject('sidebar.session.row.trailing', function () {
+        return ctx.slots.register({
+          name: 'sidebar.session.row.trailing',
+          id: 'wdx-model-lock',
+          order: 60,
+          locale: NS,
+        }, SessionLockTag)
+      })
+
+      ctx.slots.inject('conversation.session.header.utilities', function () {
+        return ctx.slots.register({
+          name: 'conversation.session.header.utilities',
+          id: 'wdx-model-lock',
+          order: 4,
+          locale: NS,
+          inject: function (sessionId) {
+            return { sessionId: typeof sessionId === 'string' ? sessionId : '' }
+          },
+        }, HeaderLockTag)
+      })
+
+      ctx.slots.inject('conversation.input.model.options', function () {
+        return ctx.slots.register({
+          name: 'conversation.input.model.options',
+          id: 'wdx-model-lock',
+          order: 40,
+          locale: NS,
+          inject: function (scope) {
+            var sessionId = typeof scope === 'string'
+              ? scope
+              : (scope && typeof scope.sessionId === 'string' ? scope.sessionId : '')
+            return { sessionId: sessionId }
+          },
+        }, ModelLockMenuItem)
+      })
+
       ctx.slots.inject('plugins.bundle.config', function () {
         return ctx.slots.register({
           name: 'plugins.bundle.config',
@@ -4850,6 +5643,7 @@ window.__ModuleLoader__.load({
     exports.BundleSettingsPage = BundleSettingsPage
     exports.formatRecap = formatRecap
     exports.trf = trf
+    exports.readRouteJson = readRouteJson
     return module.exports
   },
 })
