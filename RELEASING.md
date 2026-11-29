@@ -41,9 +41,11 @@ npm run release              # 登录（如需要）→ 浏览器验证 → 发�
 4. 用 PTY 跑 `npm publish`；看到 `Press ENTER` 自动回车并打印认证 URL，
    等待用户在浏览器完成 2FA/Passkey，然后自动继续；
 5. 认证类失败（401 / E401 / EOTP）自动重新登录并重试一次；
-6. 轮询 registry 直到该版本和 `dist-tags.latest` 都能查到，再打印 tarball。
+6. 收到发布成功回执后，自动打 annotated tag `v<版本>` 指向当前 HEAD
+   （tag 已存在就跳过；HEAD 的版本和发布版本不一致也跳过并告警）；
+7. 轮询 registry 直到该版本和 `dist-tags.latest` 都能查到，再打印 tarball。
 
-脚本不 commit、不 tag、不 push；这些仍由你确认后执行。
+脚本不 commit、不 push；tag 自动打，远端推送仍由你确认后执行。
 
 关键点：
 
@@ -77,13 +79,12 @@ git status                       # 必须干净
 # 先更新 CHANGELOG.md，并提交它
 npm version patch -m "chore: release v%s"
 npm run release -- --check       # 可选：先预检
-npm run release                  # 浏览器 2FA → 发布 → 等 registry
+npm run release                  # 浏览器 2FA → 发布 → 自动打 tag → 等 registry
 git push --follow-tags
 ```
 
-`npm version` 会更新 `package.json`、创建 release commit 和 `vX.Y.Z` tag。
-`npm run release` 不自动 commit / tag / push；发布后如需补 tag，再执行
-`git tag -a vX.Y.Z -m "vX.Y.Z"`。
+`npm version` 会更新 `package.json` 并创建 release commit；`npm run release`
+发布成功后会自动打 `vX.Y.Z` tag（已存在就跳过）。发布脚本不自动 commit、不 push。
 在 GitHub 上基于该 tag 建 Release，把 `CHANGELOG.md` 对应段落贴进去即可。
 如果 `npm version` 因工作区不干净失败，先提交 CHANGELOG 等改动再重试。
 
@@ -124,9 +125,10 @@ README / CHANGELOG / locale / docs。
 git status
 git add .
 git commit -m "chore(release): vX.Y.Z"
-git tag -a vX.Y.Z -m "vX.Y.Z"
 ```
 
+- tag 由 `npm run release` 在发布成功后自动打（`git tag -a vX.Y.Z -m "vX.Y.Z"`），
+  指向发布时的 HEAD；已存在就跳过，需要补打就手动执行同一条命令。
 - tag 必须指向包含该版本代码的 commit。
 - 是否 `git push origin main --tags` 由用户明确决定；不要默认推送。
 

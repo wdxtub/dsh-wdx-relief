@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Publish dsh-wdx-relief to the official npm registry with the browser 2FA flow.
 #
-#   npm run release             # preflight, login if needed, publish, wait for registry
+#   npm run release             # preflight, login if needed, publish, tag, wait for registry
 #   npm run release -- --check  # preflight only (no publish)
 #
 # The script opens the browser when npm needs authentication and waits for the
 # user to finish verification. It never prints or asks for an OTP.
+#
+# After a successful publish it creates the annotated tag v<version> on HEAD.
+# It never commits and never pushes; the remote push stays a user decision.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -92,6 +95,22 @@ if ! grep -q "PUBLISH_DONE" "$LOG"; then
   fail "没有看到 npm 发布成功的回执；日志：$LOG"
 fi
 
+# 发布成功后自动打 annotated tag，指向当前 HEAD（发布的就是这个 commit 的内容）。
+# 不动远端：push 仍然由你决定。
+TAG="v${VERSION}"
+if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+  say "tag ${TAG} 已存在，跳过"
+else
+  HEAD_VERSION="$(git show "HEAD:package.json" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version" 2>/dev/null || true)"
+  if [[ "$HEAD_VERSION" != "$VERSION" ]]; then
+    warn "HEAD 的 package.json 版本是 ${HEAD_VERSION:-未知}，与发布的 ${VERSION} 不一致；跳过打 tag"
+  elif git tag -a "$TAG" -m "$TAG" HEAD; then
+    say "已打 tag：${TAG} -> $(git rev-parse --short HEAD)"
+  else
+    warn "打 tag ${TAG} 失败；手动执行：git tag -a ${TAG} -m \"${TAG}\""
+  fi
+fi
+
 say "等待 registry 同步 ${PKG}@${VERSION}（最多 5 分钟）"
 verified=0
 for _ in $(seq 1 60); do
@@ -110,8 +129,7 @@ if [[ $verified -eq 1 ]]; then
   TARBALL="$(npm view "$PKG@$VERSION" dist.tarball --registry="$REGISTRY" 2>/dev/null || true)"
   say "发布成功：${PKG}@${VERSION}，latest 已指向该版本"
   [[ -n "$TARBALL" ]] && say "tarball：$TARBALL"
-  printf '\n后续（安装验证通过后）：\n  git tag -a v%s -m "v%s"\n' "$VERSION" "$VERSION"
-  printf '  需要推送远端时再由你决定：git push origin main --tags\n'
+  printf '\n后续：\n  git push origin main --tags   # 需要推送远端时再由你决定\n'
   exit 0
 fi
 
