@@ -1604,7 +1604,7 @@ test('turn line shows a long busy turn that has no reply, and hides once replied
     let calls = 0
     // 组件里的 useState 顺序：entries / tick / summary / dismissedTurn / waitedTurn /
     // jobsSnapshot / progressNote / noteRevision / expandedTurn。
-    const values = [entries, 0, null, 0, 0, null, note || null, 0, expandedTurn || 0]
+    const values = [entries, 0, null, 0, 0, null, note || null, 0, 0, expandedTurn || 0]
     const react = {
       createElement(type, props, ...children) { return { type, props: props || {}, children } },
       useState(initial) {
@@ -1663,6 +1663,127 @@ test('turn line shows a long busy turn that has no reply, and hides once replied
   // 同样的长时间运行，只要最近给过正文回复，就不再提示。
   const replied = [...busy, { type: 'event', event: { type: 'assistant/message', seq: 3, time: now - 2 * 60000, data: { turn: 2, message: { role: 'assistant', content: [{ type: 'text', text: '先说明一下当前进展' }] } } } }]
   assert.equal(renderLine(replied), null)
+})
+
+test('a progress entry that stopped updating says how long it has been stale', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+
+  // 纯函数断言用的实例：不渲染，只借导出。
+  const client = loaded.factory((id) => {
+    if (id === 'react') return { createElement() {}, useState() {}, useEffect() {}, useRef() {}, useLayoutEffect() {} }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+
+  function renderLine(entries, note) {
+    let calls = 0
+    const values = [entries, 0, null, 0, 0, null, note || null, 0, 0, 0]
+    const react = {
+      createElement(type, props, ...children) { return { type, props: props || {}, children } },
+      useState(initial) {
+        calls += 1
+        return [calls <= values.length ? values[calls - 1] : initial, () => {}]
+      },
+      useEffect() {},
+      useRef(value) { return { current: value } },
+      useLayoutEffect() {},
+    }
+    const renderClient = loaded.factory((id) => {
+      if (id === 'react') return react
+      if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+      throw new Error(`unexpected require: ${id}`)
+    })
+    return renderClient.TurnRecapDock({
+      sessionId: 'session-1',
+      t: (key, params, fallback) => (typeof fallback === 'string' ? fallback : key),
+      readFeed: () => null,
+      openProgress: () => {},
+      useSession: () => true,
+      useInput: () => ({ draft: '', attachmentIds: [] }),
+      useSettings: () => ({ value: { recapProgress: true, recapStallSeconds: 600, recap: false } }),
+    })
+  }
+
+  const now = Date.now()
+  const entries = [
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: now - 60 * 60000, data: { turn: 3 } } },
+    { type: 'event', event: { type: 'tool/call', seq: 2, time: now - 3 * 60000, data: { callId: 'c1', name: 'bash', arguments: '{"command":"job_output"}', turn: 3, step: 2 } } },
+  ]
+  // 47 分钟前记下的那条还在行上：时间点会被当成当前状态，所以必须写明「已多久没更新」。
+  const stale = { turn: 3, at: now - 47 * 60000, text: '迁移收尾校验仍正常，正在读原文查重并建文。' }
+  const staleJson = JSON.stringify(renderLine(entries, stale))
+  assert.match(staleJson, /wdxt-note/)
+  assert.match(staleJson, /wdxt-stale/)
+  assert.match(staleJson, /已 47 分没更新/)
+  assert.match(staleJson, /没有新进度/)
+
+  // 刚写下来的那条不算过期；等你回答时也不该骂它过期——那段时间本来就不记。
+  const freshJson = JSON.stringify(renderLine(entries, { turn: 3, at: now - 60000, text: '刚写下来的一条进度。' }))
+  assert.doesNotMatch(freshJson, /wdxt-stale/)
+
+  const ask = [...entries, { type: 'event', event: { type: 'tool/call', seq: 3, time: now - 60000, data: { callId: 'c9', name: 'ask_user_question', arguments: '{"question":"要继续吗"}', turn: 3, step: 3 } } }]
+  const askJson = JSON.stringify(renderLine(ask, stale))
+  assert.doesNotMatch(askJson, /wdxt-stale/)
+
+  // 纯函数边界：没有 at、负年龄、等你回答都不算过期。
+  assert.equal(client.progressNoteStaleMs({ at: 0 }, now, 600000, ''), 0)
+  assert.equal(client.progressNoteStaleMs({ at: now }, now, 600000, ''), 0)
+  assert.equal(client.progressNoteStaleMs({ at: now + 60000 }, now, 600000, ''), 0)
+  assert.equal(client.progressNoteStaleMs({ at: now - 12 * 60000 }, now, 600000, 'question'), 0)
+  assert.equal(client.progressNoteStaleMs({ at: now - 12 * 60000 }, now, 600000, 'approval'), 0)
+  assert.ok(client.progressNoteStaleMs({ at: now - 12 * 60000 }, now, 600000, '') > 0)
+})
+
+test('coming back to the foreground catches up a skipped progress window', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+  const client = loaded.factory((id) => {
+    if (id === 'react') return { createElement() {}, useState() {}, useEffect() {}, useRef() {}, useLayoutEffect() {} }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+
+  const cfg = { progress: true, jobs: true, stallMs: 600000 }
+  const now = Date.now()
+  const view = { running: true, turn: 3, quietMs: 25 * 60000, lastReplyAt: 1234, awaiting: '' }
+
+  // 刚记过一条，没漏档：不补。
+  assert.equal(client.progressCatchUpOf(view, cfg, {}, now - 3 * 60000, now), null)
+  // 漏了一整个间隔、离下一次边界还有 5 分钟：补一条当前档位。
+  const plan = client.progressCatchUpOf(view, cfg, {}, now - 12 * 60000, now)
+  assert.equal(plan.bucket, 2)
+  assert.equal(plan.key, '3:1234:2')
+  assert.equal(plan.catchUp, true)
+  // 同一档补过就不再补第二次。
+  assert.equal(client.progressCatchUpOf(view, cfg, { '3:1234:2': true }, now - 12 * 60000, now), null)
+  // 离边界不到两分钟就等它，别连着写两条。
+  assert.equal(client.progressCatchUpOf({ ...view, quietMs: 29.5 * 60000 }, cfg, {}, now - 12 * 60000, now), null)
+  // 等你回答 / 待批准时不补。
+  assert.equal(client.progressCatchUpOf({ ...view, awaiting: 'question' }, cfg, {}, now - 12 * 60000, now), null)
+  assert.equal(client.progressCatchUpOf({ ...view, awaiting: 'approval' }, cfg, {}, now - 12 * 60000, now), null)
+  // 进度关掉、本轮还没进到第一个间隔时都不补。
+  assert.equal(client.progressCatchUpOf(view, { ...cfg, progress: false }, {}, now - 12 * 60000, now), null)
+  assert.equal(client.progressCatchUpOf({ ...view, quietMs: 0 }, cfg, {}, now - 12 * 60000, now), null)
+  // 连一条进度都没有过时不补（没有可续上的上下文）。
+  assert.equal(client.progressCatchUpOf(view, cfg, {}, 0, now), null)
+
+  // 补记的时间窗截到此刻，不写到未来（否则面板上的「11–20 分」会比实际多一截）。
+  const entries = [
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: now - 25 * 60000, data: { turn: 3 } } },
+    { type: 'event', event: { type: 'tool/call', seq: 2, time: now - 600000, data: { callId: 'c1', name: 'bash', arguments: '{"command":"job_output"}', turn: 3, step: 1 } } },
+  ]
+  const entry = client.progressEntryOf(view, cfg, (key, params, fallback) => (typeof fallback === 'string' ? fallback : key), entries, 'zh', { catchUp: true })
+  assert.equal(entry.catchUp, true)
+  assert.ok(entry.windowToMs <= Date.now())
+  assert.ok(entry.windowToMs >= entry.windowFromMs)
+  assert.ok(entry.windowFromMs <= now)
+  // 正常档位不标记补记。
+  assert.equal(client.progressEntryOf(view, cfg, (key, params, fallback) => fallback, entries, 'zh').catchUp, false)
 })
 
 test('status reads as one colored dot and the turn meta as #N + mm:ss', () => {
@@ -1729,7 +1850,7 @@ test('completed turn line expands into the recap reply instead of the request', 
       createElement(type, props, ...children) { return { type, props: props || {}, children } },
       useState(initial) {
         calls += 1
-        const values = [entries, 0, summaryState, 0, 0, null, null, 0, expandedTurn]
+        const values = [entries, 0, summaryState, 0, 0, null, null, 0, 0, expandedTurn]
         return [calls <= values.length ? values[calls - 1] : initial, (value) => { pressed.push(value) }]
       },
       useEffect() {},
@@ -2116,6 +2237,50 @@ test('recap history marks the latest turn as waiting for a reply', () => {
   assert.match(JSON.stringify(inWindow), /wdxp-groupPending/)
 })
 
+test('a Host fallback progress entry names its source in the panel', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+
+  const base = { sessionId: 's1', seq: 2, kind: 'progress', turn: 1, anchor: 1000, at: 1700000001000, elapsedMs: 600000, silenceMs: 600000, steps: 1 }
+  const items = [
+    { ...base, bucket: 2, summary: '还在推进：跑命令', host: true, generated: false },
+    { ...base, bucket: 1, summary: '第 1 轮 · 运行 job_output · 等待 10 分' },
+  ]
+  let calls = 0
+  let openKey = 'p:2:1:1000:2'
+  const react = {
+    createElement(type, props, ...children) { return { type, props: props || {}, children } },
+    useState(initial) {
+      calls += 1
+      if (calls === 1) return [{ status: 'ready', items: items }, () => {}]
+      if (calls === 2) return ['all', () => {}]
+      if (calls === 3) return ['desc', () => {}]
+      if (calls === 4) return [openKey, () => {}]
+      return [initial, () => {}]
+    },
+    useEffect() {},
+    useRef(value) { return { current: value } },
+    useLayoutEffect() {},
+  }
+  const client = loaded.factory((id) => {
+    if (id === 'react') return react
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+
+  // 展开 Host 补记的那一条：详情里写明来源，别让人以为它是模型摘要。
+  const host = client.RecapHistorySection({ sessionId: 's1', t: (key) => key, running: false, currentTurn: 1 })
+  assert.match(JSON.stringify(host), /Host 补记（页面不在时）/)
+
+  // 展开客户端自己写的那一条：没有来源行，避免每一条都挂一句废话。
+  calls = 0
+  openKey = 'p:2:1:1000:1'
+  const local = client.RecapHistorySection({ sessionId: 's1', t: (key) => key, running: false, currentTurn: 1 })
+  assert.doesNotMatch(JSON.stringify(local), /Host 补记/)
+})
+
 test('recap history marks a next-step turn as pending', () => {
   const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   let loaded = null
@@ -2339,6 +2504,44 @@ test('progress digest keeps only the current interval idea and strips command pa
   assert.equal(client.progressIntervalText({
     turnStartedAt: 1000000, anchor: 1000000, windowFromMs: 1600000, windowToMs: 2200000,
   }, t), '1–20 分')
+})
+
+test('the Host fallback writes a progress entry through apply with no client around', (t) => {
+  const T0 = 1_800_000_000_000
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: T0 })
+  const host = createHostContext()
+  apply(host.ctx, {})
+  const session = host.session
+  // 客户端一条都不写：只有 session/event。
+  host.call('session/event', session, { type: 'turn/start', time: T0, data: { turn: 1 } })
+  host.call('session/event', session, {
+    type: 'tool/call', time: T0 + 1000, data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: '{"command":"ls"}' },
+  })
+  // 走到「一档 + 让出期」之后，Host 那个 30 秒扫描应该补一条本地进度。
+  t.mock.timers.tick(600000 + 120000)
+  const file = join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json')
+  const saved = JSON.parse(readFileSync(file, 'utf8'))
+  // 同一个文件里还有别的用例写的客户端进度，这里只认 Host 补记的那条。
+  const entries = saved.entries.filter((item) => item.sessionId === 'session-1' && item.kind === 'progress' && item.host === true)
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].bucket, 1)
+  assert.equal(entries[0].host, true)
+  assert.equal(entries[0].generated, false)
+  assert.equal(entries[0].turn, 1)
+  assert.match(entries[0].summary, /还在推进/)
+})
+
+test('the Host fills progress entries while no page is open', () => {
+  const code = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  // Host 兜底靠的是会话事件 + 自己那个 30 秒扫描，不依赖客户端请求。
+  assert.match(code, /createProgressWatch/)
+  assert.match(code, /progressWatch\.observe\(session, event\)/)
+  assert.match(code, /setInterval\([\s\S]{0,400}WATCH_TICK_MS/)
+  assert.match(code, /progressWatch\.sweep\(Date\.now\(\)\)/)
+  // 页面回来时客户端会先补一条：这个入口必须在组件里（不然只有轮询，回来还要等）。
+  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  assert.match(client, /progressCatchUpOf/)
+  assert.match(client, /addEventListener\('visibilitychange'/)
 })
 
 test('route JSON reader turns 404 and plain text into actionable errors', async () => {

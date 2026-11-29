@@ -91,6 +91,19 @@ test('progress entries dedupe by turn and bucket and coexist with summaries', ()
   assert.equal(reopened.list('s1').filter((item) => item.kind === 'progress').length, 2)
 })
 
+test('a Host fallback progress entry keeps its source flag and stays off the model', () => {
+  const { history } = store()
+  assert.equal(history.append({
+    sessionId: 's1', seq: 1, kind: 'progress', turn: 2, bucket: 3, anchor: 1700000000000,
+    summary: '还在推进：跑命令', generated: false, host: true,
+  }), true)
+  const item = history.list('s1')[0]
+  assert.equal(item.host, true)
+  assert.equal(item.generated, false)
+  assert.equal(item.bucket, 3)
+  assert.equal(item.anchor, 1700000000000)
+})
+
 test('progress entries require a turn, bucket and summary', () => {
   const { history } = store()
   assert.equal(history.append({ sessionId: 's1', kind: 'progress', bucket: 1, summary: 'x' }), false)

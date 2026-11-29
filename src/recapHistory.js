@@ -173,6 +173,8 @@ export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () =>
           windowToMs: nonNegative(entry.windowToMs),
           turnStartedAt: nonNegative(entry.turnStartedAt),
           generated: entry.generated === true,
+          // Host 兜底写的那一条（页面不在前台时补记），面板可以据此标注来源。
+          host: entry.host === true,
         })
         while (list.length > maxEntries) list.shift()
         save()

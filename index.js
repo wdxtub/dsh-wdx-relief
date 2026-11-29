@@ -23,6 +23,7 @@ import { createModelLockStore, lockSelection, normalizeProjectPath, sameRoute } 
 import { createPredictionService } from './src/prediction.js'
 import { buildRecap, countUserTurns, createRecapService, resolveModelCandidates } from './src/recap.js'
 import { createRecapHistory } from './src/recapHistory.js'
+import { createProgressWatch, WATCH_TICK_MS } from './src/progressWatch.js'
 import { createRecapPrefs } from './src/recapPrefs.js'
 import { installToolCallRepair } from './src/toolCallRepair.js'
 import { STYLE_VALUES, VERBOSITY_VALUES, buildStylePrompt } from './src/style.js'
@@ -337,6 +338,11 @@ export function apply(ctx, config) {
     }
   }
 
+  // 页面不在前台（窗口被遮挡、App Nap、整页关掉）时客户端发不出 /progress，
+  // 那一整段时间在「会话回顾」里就是空白。这里让 Host 自己看会话事件补一条本地进度：
+  // 客户端先写、Host 晚 2 分钟才补，去重键和路由完全一致。
+  const progressWatch = createProgressWatch({ history: recapHistory, config, log })
+
   const recapService = createRecapService({
     config,
     sessions: ctx.sessions,
@@ -375,6 +381,24 @@ export function apply(ctx, config) {
       log('host recap fallback failed', error)
     }
   }), 'wdx-relief: host recap fallback')
+
+  // 进度兜底的原始输入：会话事件已经是 Host 侧现成的，不需要客户端在场。
+  ctx.effect(() => ctx.on('session/event', (session, event) => {
+    progressWatch.observe(session, event)
+  }), 'wdx-relief: host progress fallback')
+
+  // 每 30 秒扫一次：只给「这一档有活动、客户端过了让出期还没写」的窗口补本地进度。
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      try {
+        progressWatch.sweep(Date.now())
+      } catch (error) {
+        log('host progress sweep failed', error)
+      }
+    }, WATCH_TICK_MS)
+    if (typeof timer.unref === 'function') timer.unref()
+    return () => clearInterval(timer)
+  }, 'wdx-relief: host progress ticker')
 
   const btwService = createBtwService({
     sessions: ctx.sessions,

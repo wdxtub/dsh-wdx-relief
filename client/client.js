@@ -136,6 +136,7 @@ window.__ModuleLoader__.load({
       '.wdxt-seg{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}',
       '.wdxt-progress{color:var(--dsw-alias-label-tertiary);flex:0 1 auto;min-width:0;font-variant-numeric:tabular-nums}',
       '.wdxt-note{color:var(--dsw-alias-label-secondary);flex:0 1 auto;min-width:0}',
+      '.wdxt-stale{color:var(--dsw-alias-state-warn-label);flex:none;font-variant-numeric:tabular-nums}',
       '.wdxt-meta{color:var(--dsw-alias-label-tertiary);flex:none;align-items:center;gap:3px;font-variant-numeric:tabular-nums;display:inline-flex}',
       '.wdxt-metaTurn{color:var(--dsw-alias-label-caption)}',
       '.wdxt-metaIcon{width:12px;height:12px;flex:none;opacity:.85}',
@@ -425,6 +426,8 @@ window.__ModuleLoader__.load({
       'turn.took': '第 {turn} 轮 · 用时 {duration}',
       'turn.repeat': '{label} ×{count}',
       'turn.progressHint': '每 {duration} 在「会话回顾」记一条进度',
+      'turn.noteStale': '已 {duration}没更新',
+      'turn.noteStaleHint': '这条进度之后已 {duration} 没有新进度：页面不在前台时不写，回到前台后最迟等一个间隔补一条',
       'duration.seconds': '{s} 秒',
       'duration.minutes': '{m} 分 {s} 秒',
       'duration.minuteOnly': '{m} 分',
@@ -503,6 +506,8 @@ window.__ModuleLoader__.load({
       'progress.intervalLabel': '时间窗',
       'progress.doing': '在{actions}',
       'progress.actions': '本段动作',
+      'progress.hostLabel': '来源',
+      'progress.hostSource': 'Host 补记（页面不在时）',
       'progress.noOutput': '这段时间没有新输出',
       'progress.activityOnly': '在推进，暂无新的说明',
       'progress.command': '运行命令',
@@ -670,6 +675,8 @@ window.__ModuleLoader__.load({
       'turn.took': 'Turn {turn} · {duration}',
       'turn.repeat': '{label} ×{count}',
       'turn.progressHint': 'One progress entry every {duration} in Session review',
+      'turn.noteStale': 'no update for {duration}',
+      'turn.noteStaleHint': 'No new progress for {duration} since this entry: entries are only written while the page is in the foreground; a catch-up lands within one interval of coming back',
       'duration.seconds': '{s}s',
       'duration.minutes': '{m}m {s}s',
       'duration.minuteOnly': '{m}m',
@@ -748,6 +755,8 @@ window.__ModuleLoader__.load({
       'progress.intervalLabel': 'Window',
       'progress.doing': 'Working on {actions}',
       'progress.actions': 'Actions',
+      'progress.hostLabel': 'Source',
+      'progress.hostSource': 'Host fallback (page was away)',
       'progress.noOutput': 'No new output in this window',
       'progress.activityOnly': 'Progressing, no new explanation yet',
       'progress.command': 'Run command',
@@ -1913,7 +1922,7 @@ window.__ModuleLoader__.load({
      * @param {string} [noteText] - 运行中这一轮最新一条进度摘要的正文。
      * @returns {Array<{ key: string, text: string, className: string }>}
      */
-    function buildTurnSegments(view, settings, t, summary, jobs, noteText) {
+    function buildTurnSegments(view, settings, t, summary, jobs, noteText, noteStaleMs) {
       var segments = []
       if (!view || view.turn === 0) return segments
       var progress = settings.progress === true
@@ -1924,6 +1933,17 @@ window.__ModuleLoader__.load({
           // 最新一条进度摘要——过程行只说此刻，不会给出这段时间的整体进展。
           if (typeof noteText === 'string' && noteText !== '') {
             segments.push({ key: 'note', text: noteText, className: 'wdxt-note' })
+            // 这一条已经是旧的了：明确说出「多久没更新」，否则时间点停在半小时前
+            // 很容易被读成「现在就这样」，而实际上中间那一档根本没记下来。
+            if (typeof noteStaleMs === 'number' && noteStaleMs > 0) {
+              var staleDuration = formatBriefDuration(noteStaleMs, t)
+              segments.push({
+                key: 'stale',
+                text: trf(t, 'turn.noteStale', { duration: staleDuration }, '已 ' + staleDuration + '没更新'),
+                title: trf(t, 'turn.noteStaleHint', { duration: staleDuration }, '这条进度之后已 ' + staleDuration + ' 没有新进度：页面不在前台时不会写，回到前台后最迟等一个间隔补一条'),
+                className: 'wdxt-stale',
+              })
+            }
           }
         } else {
           // 结束态保留「用时」：完成的轮次页脚本来就不显示耗时，这不是重复。
@@ -2149,6 +2169,23 @@ window.__ModuleLoader__.load({
       return time === '' ? note.text : time + ' ' + note.text
     }
 
+    /**
+     * 这一条进度摘要有多旧：超过「一个间隔 + 宽限」还没被更新，就说明中间至少
+     * 漏掉了一档（页面被遮挡、窗口在后台、整页挂起时都要等下一次边界才有新条目）。
+     * 返回 0 表示还算新鲜；等你回答 / 待批准时返回 0——那段时间本来就不记。
+     */
+    function progressNoteStaleMs(note, nowMs, stallMs, awaiting) {
+      if (!note || typeof note.at !== 'number' || note.at <= 0) return 0
+      if (awaiting === 'question' || awaiting === 'approval') return 0
+      var now = typeof nowMs === 'number' ? nowMs : Date.now()
+      var span = Math.max(60000, Number(stallMs) || 600000)
+      var age = now - note.at
+      if (age <= 0) return 0
+      // 写入本身有延迟（Host 那次模型调用最多十几秒），边界前后别立刻判过期。
+      var grace = Math.max(60000, Math.min(180000, Math.floor(span / 6)))
+      return age > span + grace ? age : 0
+    }
+
     function latestProgressNote(items, turn) {
       var best = null
       var list = Array.isArray(items) ? items : []
@@ -2181,10 +2218,18 @@ window.__ModuleLoader__.load({
      * 摘要写「这 10 分钟的思路和进展」，不再罗列命令；真正的模型摘要由
      * Host 的 progress 路由生成，这里只带时间窗和思考片段过去。
      */
-    function progressEntryOf(view, settings, t, entries, lang) {
+    function progressEntryOf(view, settings, t, entries, lang, options) {
       var bucket = Math.max(1, Math.floor(view.quietMs / settings.stallMs))
       var windowMs = settings.stallMs
       var digest = collectProgressDigest(entries, view, bucket, windowMs)
+      // 补记发生在档位中间：这一档还没走完，时间窗就别写到未来，否则面板上的
+      // 「11–20 分」会比实际多出一截。
+      var catchUp = Boolean(options && options.catchUp)
+      if (catchUp) {
+        var nowCap = Date.now()
+        if (digest.to > nowCap) digest.to = nowCap
+        if (digest.from > digest.to) digest.from = digest.to
+      }
       var actions = progressActionLabels(digest, t)
       return {
         turn: view.turn,
@@ -2208,6 +2253,7 @@ window.__ModuleLoader__.load({
         elapsedMs: view.elapsedMs,
         silenceMs: bucket * windowMs,
         steps: view.steps,
+        catchUp: catchUp,
       }
     }
 
@@ -2246,6 +2292,33 @@ window.__ModuleLoader__.load({
       var key = view.turn + ':' + view.lastReplyAt + ':' + window.bucket
       if (reported && reported[key] === true) return null
       return { bucket: window.bucket, key: key }
+    }
+
+    /**
+     * 回到前台时要不要立刻补一条（不等下一次档位边界）。
+     *
+     * 页面被遮挡 / 挂起时不会写进度，回来时当前档位往往已经过了大半；原来只认
+     * 「刚跨过边界」，于是一整段没有任何记录，行上停着很久以前的那条。这里补：
+     * 只要真的漏了一整个间隔、这一档还没记过、且离下一次边界还有两分钟以上，
+     * 就按当前档位补一条（时间窗截到此刻，不写到未来）。
+     */
+    function progressCatchUpOf(view, cfg, reported, lastRecordedAt, nowMs) {
+      if (!view || view.running !== true || view.turn === 0) return null
+      if (!cfg || cfg.progress !== true) return null
+      if (view.awaiting === 'question' || view.awaiting === 'approval') return null
+      var span = Math.max(1, Number(cfg.stallMs) || 1)
+      var quiet = Math.max(0, Number(view.quietMs) || 0)
+      var bucket = Math.floor(quiet / span)
+      if (bucket < 1) return null
+      var key = view.turn + ':' + view.lastReplyAt + ':' + bucket
+      if (reported && reported[key] === true) return null
+      var recordedAt = Math.max(0, Number(lastRecordedAt) || 0)
+      var now = typeof nowMs === 'number' ? nowMs : Date.now()
+      // 上一档刚记过就不再补；没记过也别补（那说明这一轮还没有任何进度）。
+      if (recordedAt <= 0 || now - recordedAt < span) return null
+      // 离下一次边界不到两分钟就等它：补一条紧接着又来一条，读起来像重复。
+      if (span - (quiet - bucket * span) < 120000) return null
+      return { bucket: bucket, key: key, catchUp: true }
     }
 
     var RECAP_SEP = ' · '
@@ -2577,6 +2650,11 @@ window.__ModuleLoader__.load({
       var [progressNote, setProgressNote] = useState(null)
       var [noteRevision, setNoteRevision] = useState(0)
       var noteTicket = useRef(0)
+      // 上一条已经写下来的进度「记下的时刻」，用来在回到前台时判断漏没漏档。
+      var lastNoteAt = useRef(0)
+      // 窗口回到前台 / 页面恢复时 +1：触发一次「补一条」的机会，不等档位边界。
+      var [resumeTick, setResumeTick] = useState(0)
+      var resumeTickRef = useRef(0)
       // 展开只按轮次记：换轮、换会话都回到单行，不把上一条的长文本留在下一轮。
       var [expandedTurn, setExpandedTurn] = useState(0)
 
@@ -2597,6 +2675,9 @@ window.__ModuleLoader__.load({
         setProgressNote(null)
         setNoteRevision(0)
         noteTicket.current = 0
+        lastNoteAt.current = 0
+        resumeTickRef.current = 0
+        setResumeTick(0)
       }, [sessionId])
 
       // 只订阅事件窗口，不写会话。窗口由 Session Controller 维护。
@@ -2729,6 +2810,29 @@ window.__ModuleLoader__.load({
         }
       }, [liveJobIds, sessionId, cfg.jobs, readJobs])
 
+      // 回到前台 / 页面恢复：真正的补记在下面那条 effect 里做，这里只负责叫醒它。
+      useEffect(function () {
+        var bump = function () {
+          if (typeof document !== 'undefined' && document && document.visibilityState && document.visibilityState !== 'visible') return
+          resumeTickRef.current += 1
+          setResumeTick(resumeTickRef.current)
+        }
+        var onDoc = typeof document !== 'undefined' && document && typeof document.addEventListener === 'function'
+        var onWin = typeof window !== 'undefined' && window && typeof window.addEventListener === 'function'
+        if (onDoc) document.addEventListener('visibilitychange', bump)
+        if (onWin) {
+          window.addEventListener('focus', bump)
+          window.addEventListener('pageshow', bump)
+        }
+        return function () {
+          if (onDoc) document.removeEventListener('visibilitychange', bump)
+          if (onWin) {
+            window.removeEventListener('focus', bump)
+            window.removeEventListener('pageshow', bump)
+          }
+        }
+      }, [])
+
       // 运行中、或后台任务还在跑时每秒刷新耗时；事件窗口本身不保证每秒都有事件。
       useEffect(function () {
         if (!view.running && liveJobIds === '') return undefined
@@ -2748,6 +2852,8 @@ window.__ModuleLoader__.load({
         setWaitedTurn(function (current) { return current === view.turn ? current : view.turn })
       }, [due, view.turn])
       var stickyProgress = due || (view.running && waitedTurn === view.turn)
+      var progressWindow = view.running && cfg.progress ? progressWindowOf(view.quietMs, cfg.stallMs) : null
+      var progressBucket = progressWindow === null ? 0 : progressWindow.bucket
 
       // 运行中的这一行直接显示「会话回顾」里的进度摘要：Host 按时间窗用便宜模型
       // 写好一条，和面板里看到的一致。本地从事件窗口拼的粗摘要会把思考碎片里的
@@ -2762,34 +2868,44 @@ window.__ModuleLoader__.load({
           if (stopped || ticket !== noteTicket.current) return
           // 读失败就沿用上一条，别把已经显示的进展抹掉。
           if (!result || result.error === true) return
-          setProgressNote(latestProgressNote(result.items, view.turn))
+          var hit = latestProgressNote(result.items, view.turn)
+          if (hit !== null && typeof hit.at === 'number' && hit.at > 0) lastNoteAt.current = hit.at
+          setProgressNote(hit)
         }).catch(function () {
           // 读不到就先留着上一条；面板会给读取失败的原因。
         })
         return function () { stopped = true }
-      }, [sessionId, cfg.progress, running, view.turn, noteRevision])
+      // progressBucket 也在依赖里：页面在前台时 Host 的兜底条目也要能上屏，
+      // 不能只等客户端自己写完那一条。
+      }, [sessionId, cfg.progress, running, view.turn, noteRevision, progressBucket])
 
       // 超过一个间隔还没回复，就往「会话回顾」记一条进度；同一轮同一次等待同一档只发一次。
       // 只记「刚跨过去」的档位：切回会话、刷新、从休眠唤醒时，当前档位常常已经
       // 过了一大半，这时补记一条，下一条边界几十秒后就跟上，看起来像两条只隔 1 分钟。
-      var progressWindow = view.running && cfg.progress ? progressWindowOf(view.quietMs, cfg.stallMs) : null
-      var progressBucket = progressWindow === null ? 0 : progressWindow.bucket
       useEffect(function () {
         if (!sessionId) return
         var plan = progressDueOf(view, cfg, reportedBuckets.current)
-        if (plan === null) return
-        var snapshot = progressEntryOf(view, cfg, t, entries, activeUiLang())
+        // 正常档位没到、但页面刚从后台回来且确实漏了一档：补一条，别让人干等到
+        // 下一个边界（挂起一小时后再等 10 分钟，行上还停着一小时前的进度）。
+        var catchUp = plan === null
+          ? progressCatchUpOf(view, cfg, reportedBuckets.current, lastNoteAt.current, nowMs)
+          : null
+        var chosen = plan === null ? catchUp : plan
+        if (chosen === null) return
+        var snapshot = progressEntryOf(view, cfg, t, entries, activeUiLang(), { catchUp: catchUp !== null })
         // 这一档里一个事件都没有（在等用户回答、在等审批、或长命令没吐字）就不记：
         // 之前会每 10 分钟写一条「这段时间没有新输出」，人不在这边时全是噪音。
         if (!snapshot || snapshot.events === 0) return
-        reportedBuckets.current[plan.key] = true
+        reportedBuckets.current[chosen.key] = true
         requestProgress(sessionId, snapshot).then(function () {
           // 这一条已经写完（模型摘要也生成好了），重读一次让最新进展上屏。
           setNoteRevision(function (value) { return value + 1 })
         }).catch(function () {
           // 失败不重试；下一个间隔继续。
         })
-      }, [progressBucket, sessionId, view.turn, view.lastReplyAt])
+        // progressNote：整页刷新后历史要晚一拍才读到，补记得等它把 lastNoteAt 填上；
+        // 值变了才会重跑这条 effect，没漏档时 progressDueOf / progressCatchUpOf 都会先拦住。
+      }, [progressBucket, sessionId, view.turn, view.lastReplyAt, resumeTick, progressNote])
 
       // 后台任务有活动时，按同一间隔往「会话回顾」写一条进度：
       // 读它的最新一行输出，按任务起点分档，同一次运行同一档只写一次。
@@ -2878,7 +2994,10 @@ window.__ModuleLoader__.load({
       var hasLiveJobs = liveJobs.length > 0
       // 跑久了还没回复时，这一行显示「会话回顾」里这一轮最新一条进度摘要。
       var noteText = view.running && progressNote !== null && progressNote.turn === view.turn ? progressNoteText(progressNote) : ''
-      var segments = buildTurnSegments(view, cfg, t, visibleSummary, liveJobs, noteText)
+      // 行上显示的是「最后一条已经写下来的进度」；它可能已经过期很久（页面挂起时
+      // 不会再写），这时必须说清楚，否则时间点会被当成当前状态。
+      var noteStaleMs = noteText === '' ? 0 : progressNoteStaleMs(progressNote, nowMs, cfg.stallMs, view.awaiting)
+      var segments = buildTurnSegments(view, cfg, t, visibleSummary, liveJobs, noteText, noteStaleMs)
       // 可见性可以「钉住」，状态永远用实时静默判断，避免恢复输出后还显示无新输出。
       var status = cfg.progress ? turnStatusInfo(view, t, stalled) : null
       var showRunning = (view.running && (cfg.activity || (cfg.progress && stickyProgress))) || hasLiveJobs
@@ -2949,7 +3068,9 @@ window.__ModuleLoader__.load({
         children.push(h('span', {
           key: inlineSegments[index].key,
           className: 'wdxt-seg ' + inlineSegments[index].className,
-          title: inlineSegments[index].key === 'note' ? inlineSegments[index].text : (inlineSegments[index].key === 'progress' ? progressHint : undefined),
+          title: typeof inlineSegments[index].title === 'string'
+            ? inlineSegments[index].title
+            : (inlineSegments[index].key === 'note' ? inlineSegments[index].text : (inlineSegments[index].key === 'progress' ? progressHint : undefined)),
         }, inlineSegments[index].text))
       }
       // 操作键固定在第一行最右侧：正文变短（展开后长文本挪走）时也不要往左跑，
@@ -3584,6 +3705,11 @@ window.__ModuleLoader__.load({
           item.activity ? h('p', { key: 'activity', className: 'wdxh-line' }, [
             h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'progress.actions', '本段动作')),
             item.activity,
+          ]) : null,
+          // 页面不在前台时 Host 补的那条：句子是本地写的，不是模型摘要，展开时说明来源。
+          item.host === true ? h('p', { key: 'host', className: 'wdxh-line' }, [
+            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'progress.hostLabel', '来源')),
+            tr(t, 'progress.hostSource', 'Host 补记（页面不在时）'),
           ]) : null,
         ])
       }
@@ -5625,8 +5751,10 @@ window.__ModuleLoader__.load({
     exports.jobSegmentText = jobSegmentText
     exports.progressWindowOf = progressWindowOf
     exports.progressDueOf = progressDueOf
+    exports.progressCatchUpOf = progressCatchUpOf
     exports.latestProgressNote = latestProgressNote
     exports.progressNoteText = progressNoteText
+    exports.progressNoteStaleMs = progressNoteStaleMs
     exports.latestTurnReply = latestTurnReply
     exports.collectProgressDigest = collectProgressDigest
     exports.progressIntervalText = progressIntervalText
