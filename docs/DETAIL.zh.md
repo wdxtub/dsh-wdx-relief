@@ -51,13 +51,14 @@ WDX Relief 降低 DeepSeek Harness 的日常使用摩擦。九个功能，全部
 在输入框的模型菜单里点一下「锁定本项目模型」，把当前项目目录（会话的原始 `cwd`）绑定到会话当前使用的模型。锁定之后：
 
 - 主会话的模型切换由 Host 直接拒绝（`session.selectModel` 返回 `session/model-locked`），新建、恢复、fork 的会话在首轮请求前会被改回锁定模型；插件重载后还会对活着的会话补一次纠正。
+- 「新对话」/切换工作区会复用工作区里已经活着的空白会话，这条路径不触发 `agent/created`；Host 在 `create` 返回前补一次纠正，客户端打开锁定会话的标题栏时再要一次 `enforce`，所以复用的空白会话也会立刻显示并使用锁定模型。`turn/start` 是首轮请求前最后的兜底。
 - `llm/stream` 还有一道出网前守卫：锁定项目的请求如果路由不是锁定模型，直接返回失败流（`MODEL_LOCKED`），连标题生成这类不经过 `selectModel` 的辅助调用也被盖住。
 - 语义摘要、进度摘要、输入预测、旁问只使用锁定的那条模型路由；锁定模型失败时退回本地文案，**不会**回落到默认模型或便宜模型链。
 - 侧边栏每个会话行、会话标题栏的 utilities 和模型菜单根页都会带一个标签（默认 `LOCAL`，设置里的 `modelLockTag` 可改成 `PRIVATE` / `本地` 等）。
 - 锁按目录前缀匹配（会话原始项目目录和当前工作目录都算），最深的一条锁生效；存在本地 `$DSH_HOME/wdx-relief/model-locks.json`。
 - 设置里的「项目模型锁」总开关关掉后不再强制、也不再拒绝切换，锁本身保留。
 
-接口：`POST /api/wdx-relief/model-lock`，body `{ action: 'locks' | 'state' | 'lock' | 'unlock', sessionId?, provider?, model? }`；`lock` 默认锁到会话当前模型。客户端不缓存锁与模型的对应关系之外的东西，锁列表变化会刷新侧边栏标签和菜单。
+接口：`POST /api/wdx-relief/model-lock`，body `{ action: 'locks' | 'state' | 'lock' | 'unlock' | 'enforce', sessionId?, provider?, model? }`；`lock` 默认锁到会话当前模型，`enforce` 只把会话对齐到已有的锁（不写新锁）。客户端不缓存锁与模型的对应关系之外的东西，锁列表变化会刷新侧边栏标签和菜单。
 
 ## 安装
 

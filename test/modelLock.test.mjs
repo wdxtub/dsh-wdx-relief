@@ -149,6 +149,11 @@ function createHostContext(options = {}) {
   for (const agent of [sessionOne, sessionTwo, sessionOther]) agents.set(agent.session.id, agent)
 
   const controller = {
+    async create(requestBody) {
+      // 真实 Host 的 create 可以 mint 新会话，也可以复用工作区里已有的空白会话。
+      const requested = requestBody && typeof requestBody.sessionId === 'string' ? requestBody.sessionId : ''
+      return { sessionId: requested === '' ? 'session-minted' : requested }
+    },
     async selectModel(requestBody) {
       controllerCalls.push(requestBody)
       const agent = agents.get(requestBody.sessionId)
@@ -303,6 +308,67 @@ test('agent/created forces the locked model before the first request', async () 
   // 别的项目里新起的会话保持原选择。
   await host.call('agent/created', { agent: host.sessionOther, source: 'fresh' })
   assert.equal(host.sessionOther.selects.length, 0)
+})
+
+test('reusing a live blank session applies the project lock', async () => {
+  const host = createHostContext()
+  apply(host.ctx, lockConfig())
+  await host.route().fetch(request({ action: 'lock', sessionId: 'session-1', provider: host.local.provider, model: host.local.model }))
+
+  // 空白会话早就活着（没走 agent/created），当前跟着别处改过的全局默认（外部模型）。
+  host.sessionTwo.setCurrent(host.external)
+  const created = await host.controller.create({ workspaceId: 'ws-ada', sessionId: 'session-2' })
+  assert.equal(created.sessionId, 'session-2')
+  assert.deepEqual(host.sessionTwo.selects.at(-1), host.local)
+
+  // 没锁的项目里新建 / 复用会话不受影响。
+  host.sessionOther.setCurrent(host.external)
+  const other = await host.controller.create({ workspaceId: 'ws-other', sessionId: 'session-3' })
+  assert.equal(other.sessionId, 'session-3')
+  assert.equal(host.sessionOther.selects.length, 0)
+})
+
+test('turn/start re-aligns a locked session before its first request', async () => {
+  const host = createHostContext()
+  apply(host.ctx, lockConfig())
+  await host.route().fetch(request({ action: 'lock', sessionId: 'session-1', provider: host.local.provider, model: host.local.model }))
+
+  host.sessionOne.setCurrent(host.external)
+  const before = host.sessionOne.selects.length
+  await host.call('session/event', host.sessionOne.session, { type: 'turn/start', data: { turn: 1 } })
+  await waitFor(() => host.sessionOne.selects.length > before)
+  assert.deepEqual(host.sessionOne.selects.at(-1), host.local)
+})
+
+test('the enforce action aligns a viewed blank session with its project lock', async () => {
+  const host = createHostContext()
+  apply(host.ctx, lockConfig())
+  await host.route().fetch(request({ action: 'lock', sessionId: 'session-1', provider: host.local.provider, model: host.local.model }))
+
+  host.sessionTwo.setCurrent(host.external)
+  const body = await (await host.route().fetch(request({ action: 'enforce', sessionId: 'session-2' }))).json()
+  assert.equal(body.ok, true)
+  assert.equal(body.data.locked, true)
+  assert.equal(body.data.current.provider, host.local.provider)
+  assert.equal(body.data.current.model, host.local.model)
+  assert.deepEqual(host.sessionTwo.selects.at(-1), host.local)
+
+  // 已经对齐时再对齐不产生新事件。
+  const stable = host.sessionTwo.selects.length
+  await host.route().fetch(request({ action: 'enforce', sessionId: 'session-2' }))
+  assert.equal(host.sessionTwo.selects.length, stable)
+})
+
+test('re-applying the plugin replaces the previous controller wrapper', async () => {
+  const host = createHostContext()
+  apply(host.ctx, lockConfig())
+  await host.route().fetch(request({ action: 'lock', sessionId: 'session-1', provider: host.local.provider, model: host.local.model }))
+
+  // 插件重载：第二份 apply 会换掉上一层的包装，解除锁应当立即放行切换。
+  apply(host.ctx, lockConfig())
+  await host.route().fetch(request({ action: 'unlock', sessionId: 'session-1' }))
+  const allowed = await host.controller.selectModel({ sessionId: 'session-1', ...host.external })
+  assert.equal(allowed.selected.provider, host.external.provider)
 })
 
 test('a divergent model/selection event is reverted asynchronously', async () => {

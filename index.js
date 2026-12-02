@@ -144,8 +144,11 @@ export const Config = Schema.object({
 /** 回复风格段落在 system prompt 中的顺序：放在部署 persona 之后。 */
 export const STYLE_SECTION_ORDER = 10300
 
-/** 防止 HMR / 重载时把 selectModel 守卫一层层套下去。 */
-const MODEL_LOCK_GUARD = Symbol.for('dsh-wdx-relief.modelLockGuard')
+/**
+ * 防止 HMR / 重载时把 selectModel / create 守卫一层层套下去：
+ * 第一次包装时记住 Host 的原始方法，之后每次 apply 换掉上一层的包装。
+ */
+const MODEL_LOCK_ORIGINALS = Symbol.for('dsh-wdx-relief.modelLockOriginals')
 
 function jsonResponse(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -446,6 +449,24 @@ export function apply(ctx, config) {
     }
   }
 
+  /**
+   * 按 sessionId 找到活着的会话并回到锁定模型。
+   * 客户端点「新对话」时，Host 可能直接复用工作区里已经活着的空白会话
+   * （SessionCommandController.claim → reuseLive），这条路径不触发 agent/created，
+   * 创建时的纠正不会跑；不补这一下，空白会话会继续跟着别处改过的全局默认模型。
+   */
+  const forceLockedSelectionById = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return null
+    try {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined || session === null) return null
+      return forceLockedSelection(session)
+    } catch (error) {
+      log('model lock enforcement failed', error)
+      return null
+    }
+  }
+
   /** 事件里的纠正排队执行；同一 tick 多次触发也只会各排一次，收敛很快。 */
   const scheduleLockedSelection = (session) => {
     try {
@@ -472,7 +493,9 @@ export function apply(ctx, config) {
     const disposeEvents = ctx.on('session/event', (session, event) => {
       try {
         if (!modelLockEnabled() || !event) return
-        if (event.type !== 'model/selection' && event.type !== 'working-directory/change') return
+        // turn/start 是首轮请求前的最后一道门：复用活着的空白会话、从侧边栏
+        // 直接打开空白会话都不会走 agent/created，这里保证真跑起来之前一定对齐。
+        if (event.type !== 'model/selection' && event.type !== 'working-directory/change' && event.type !== 'turn/start') return
         const entry = lockEntryFor(session)
         if (entry === null) return
         if (event.type === 'model/selection'
@@ -536,8 +559,19 @@ export function apply(ctx, config) {
     try {
       const controller = typeof ctx.get === 'function' ? ctx.get('sessionController') : undefined
       if (!controller || typeof controller.selectModel !== 'function') return
-      if (controller[MODEL_LOCK_GUARD] === true) return
-      const original = controller.selectModel.bind(controller)
+      if (controller[MODEL_LOCK_ORIGINALS] === undefined) {
+        // 上一版插件只在实例上留了 guard 标记、包装里没有原始方法；删掉包装，
+        // 回到原型实现，免得旧闭包继续拿旧锁表拦切换。
+        if (controller[Symbol.for('dsh-wdx-relief.modelLockGuard')] === true) {
+          delete controller.selectModel
+          delete controller[Symbol.for('dsh-wdx-relief.modelLockGuard')]
+        }
+        controller[MODEL_LOCK_ORIGINALS] = {
+          selectModel: controller.selectModel.bind(controller),
+          ...typeof controller.create === 'function' ? { create: controller.create.bind(controller) } : {},
+        }
+      }
+      const originals = controller[MODEL_LOCK_ORIGINALS]
       controller.selectModel = async function selectModelWithModelLock(request) {
         try {
           const sessionId = request && typeof request === 'object' ? request.sessionId : undefined
@@ -552,9 +586,22 @@ export function apply(ctx, config) {
           if (error && error.isDSHRemoteError === true) throw error
           log('model lock guard check failed', error)
         }
-        return original(request)
+        return originals.selectModel(request)
       }
-      controller[MODEL_LOCK_GUARD] = true
+      // 新建对话 / 切换工作区时复用活着的空白会话不会走 agent/created（见
+      // SessionCommandController.reuseLive），所以创建之后在这里补一次纠正，
+      // 返回给客户端之前锁就已经写进会话投影，界面上的模型不会再停在旧默认。
+      if (typeof originals.create === 'function') {
+        controller.create = async function createWithModelLock(request) {
+          const created = await originals.create(request)
+          try {
+            forceLockedSelectionById(created && created.sessionId)
+          } catch (error) {
+            log('model lock enforcement failed', error)
+          }
+          return created
+        }
+      }
     } catch (error) {
       log('model lock guard install failed', error)
     }
@@ -625,6 +672,13 @@ export function apply(ctx, config) {
       throw error
     }
     if (action === 'state') return modelLockState(sessionId)
+
+    // 客户端打开锁定项目的会话时主动要一次对齐：复用活着的空白会话、
+    // 直接点侧边栏里的空白会话都不经过创建命令，靠这条兜住显示和实际路由。
+    if (action === 'enforce') {
+      forceLockedSelectionById(sessionId)
+      return modelLockState(sessionId)
+    }
 
     const session = ctx.sessions.get(sessionId)
     if (session === undefined) {

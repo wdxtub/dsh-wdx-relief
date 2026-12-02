@@ -5306,6 +5306,13 @@ window.__ModuleLoader__.load({
           ? props.sessionId
           : (props && typeof props.lineageSessionId === 'string' ? props.lineageSessionId : '')
         var info = useSessionLock(sessionId)
+        var lockRoute = info.lock === null ? '' : info.lock.provider + '/' + info.lock.model
+        // 打开锁定项目的会话时让 Host 对齐一次：新建/切换工作区会复用已经
+        // 活着的空白会话，那条路径没有 agent/created，模型可能还停在旧默认。
+        useEffect(function () {
+          if (sessionId === '' || lockRoute === '') return
+          modelLockClient.enforce(sessionId)
+        }, [sessionId, lockRoute])
         if (info.lock === null) return null
         return h(React.Fragment, null,
           modelLockStyles(),
@@ -5480,6 +5487,21 @@ window.__ModuleLoader__.load({
           })
         }
 
+        /**
+         * 让 Host 把这个会话重新对齐到项目锁。复用活着的空白会话不会走
+         * agent/created，模型可能还停在上一个项目改过的全局默认上；这里
+         * 主动补一次，返回对齐后的 state（没锁或没变就不写事件）。
+         */
+        function enforce(sessionId) {
+          if (typeof sessionId !== 'string' || sessionId === '') return Promise.resolve(null)
+          return request({ action: 'enforce', sessionId: sessionId }).then(function (body) {
+            if (!body || body.ok !== true) return null
+            return body.data || null
+          }).catch(function () {
+            return null
+          })
+        }
+
         refresh()
         try {
           if (typeof ctx.effect === 'function' && typeof ctx.on === 'function') {
@@ -5496,6 +5518,7 @@ window.__ModuleLoader__.load({
           getSnapshot: function () { return snapshot },
           refresh: refresh,
           change: change,
+          enforce: enforce,
           lockForPath: lockForPath,
         }
       }
