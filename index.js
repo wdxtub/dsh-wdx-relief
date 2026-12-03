@@ -311,9 +311,47 @@ export function apply(ctx, config) {
     log,
   })
 
+  // 旧版摘要把轮次记成了一百多轮；读取历史时用会话日志还原「这个 seq 落在第几轮」。
+  // 结果按会话缓存，会话有新事件（seq 变了）才重新扫一遍。
+  const turnSeqCache = new Map()
+  function turnAtSeq(sessionId, seq) {
+    if (typeof sessionId !== 'string' || sessionId === '') return 0
+    if (!Number.isInteger(seq) || seq < 0) return 0
+    try {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined || session === null) return 0
+      if (typeof session.snapshotEvents !== 'function') return 0
+      const currentSeq = typeof session.seq === 'number' ? session.seq : 0
+      let turns = null
+      const cached = turnSeqCache.get(sessionId)
+      if (cached !== undefined && cached.seq === currentSeq) turns = cached.turns
+      if (turns === null) {
+        turns = []
+        const events = session.snapshotEvents()
+        for (const event of Array.isArray(events) ? events : []) {
+          if (!event || event.type !== 'turn/start') continue
+          const turn = event.data && Number.isInteger(event.data.turn) ? event.data.turn : 0
+          if (turn < 1 || !Number.isInteger(event.seq)) continue
+          turns.push({ seq: event.seq, turn })
+        }
+        turns.sort((left, right) => left.seq - right.seq)
+        turnSeqCache.set(sessionId, { seq: currentSeq, turns })
+      }
+      let best = 0
+      for (const item of turns) {
+        if (item.seq > seq) break
+        if (item.turn > best) best = item.turn
+      }
+      return best
+    } catch {
+      return 0
+    }
+  }
+
   const recapHistory = createRecapHistory({
     file: join(dshHome, 'wdx-relief', 'recaps.json'),
     log,
+    turnAtSeq,
   })
 
   const recapPrefs = createRecapPrefs({

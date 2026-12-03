@@ -215,3 +215,54 @@ test('history keeps at most one summary per turn, even when the text repeats', (
   assert.equal(history.append({ sessionId: 's1', seq: 3, turn: 3, summary: '换一行' }), true)
   assert.deepEqual([...history.list('s1').map((item) => item.turn)], [3, 2, 1])
 })
+
+test('legacy inflated turn numbers are repaired from the session log', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wdx-recap-'))
+  const file = join(dir, 'recaps.json')
+  const first = createRecapHistory({ file })
+  // 旧版本把摘要记成了 196/194/192，真实会话只有 3 轮（seq 落在 108/207/476）。
+  first.append({ sessionId: 's1', seq: 108, turn: 192, kind: 'answered', summary: '第一轮', at: 1000 })
+  first.append({ sessionId: 's1', seq: 207, turn: 194, kind: 'answered', summary: '第二轮', at: 2000 })
+  first.append({ sessionId: 's1', seq: 476, turn: 196, kind: 'answered', summary: '第三轮', at: 3000 })
+  // 一个任务起点轮次故意挂旧编号，不能被改。
+  first.append({
+    sessionId: 's1', seq: 476, kind: 'progress', turn: 196, bucket: 1, anchor: 900,
+    jobId: 'bash-1', summary: '任务进度', at: 3500,
+  })
+
+  const turns = { 108: 1, 207: 2, 476: 3 }
+  const reopened = createRecapHistory({ file, turnAtSeq: (sessionId, seq) => (sessionId === 's1' ? (turns[seq] || 0) : 0) })
+  const items = reopened.list('s1')
+  assert.deepEqual(
+    [...items.filter((item) => item.kind !== 'progress').map((item) => item.turn)].sort((a, b) => a - b),
+    [1, 2, 3],
+  )
+  // 任务条目保持任务起点的轮次。
+  assert.equal(items.find((item) => item.jobId === 'bash-1').turn, 196)
+
+  // 修正结果已经落盘，下一次不带日志也能看到真实轮次。
+  const plain = createRecapHistory({ file })
+  assert.deepEqual(
+    [...plain.list('s1').filter((item) => item.kind !== 'progress').map((item) => item.turn)].sort((a, b) => a - b),
+    [1, 2, 3],
+  )
+})
+
+test('turn repair only lowers numbers, never raises them', () => {
+  const { dir, history } = store()
+  history.append({ sessionId: 's1', seq: 2, turn: 1, kind: 'answered', summary: '压缩后的低编号', at: 1000 })
+  const reopened = createRecapHistory({ file: join(dir, 'recaps.json'), turnAtSeq: () => 3 })
+  assert.equal(reopened.list('s1')[0].turn, 1)
+})
+
+test('a turn jump in another session no longer inflates this session', () => {
+  const { dir, history } = store()
+  // s2 里留着旧版本的大编号 196。
+  history.append({ sessionId: 's2', seq: 1, turn: 196, kind: 'answered', summary: '旧会话', at: 1000 })
+  // s1 的真实轮次只有 1、2；读取时不能因为 s2 的 196 被顶到 197。
+  history.append({ sessionId: 's1', seq: 1, turn: 1, kind: 'answered', summary: '第一轮', at: 2000 })
+  history.append({ sessionId: 's1', seq: 2, turn: 2, kind: 'answered', summary: '第二轮', at: 3000 })
+
+  const reopened = createRecapHistory({ file: join(dir, 'recaps.json') })
+  assert.deepEqual([...reopened.list('s1').map((item) => item.turn)], [2, 1])
+})

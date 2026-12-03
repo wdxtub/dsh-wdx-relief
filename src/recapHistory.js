@@ -32,29 +32,68 @@ function positiveInteger(value) {
 /**
  * 轮次编号应该随时间递增；上下文压缩会让 Host 的 countUserTurns 突然变小
  * （44 → 13），旧记录里就出现「更晚的记录反而轮次更小」。这里在读取时
- * 做一次只增不减的修正：晚于历史最大轮次的记录，若编号更小就顺延到最大 + 1。
- * 后台任务条目（jobId / jobGrouped）故意沿用任务起点的轮次，跳过。
+ * 做一次只增不减的修正：晚于同一会话历史最大轮次的记录，若编号更小就顺延到
+ * 最大 + 1。后台任务条目（jobId / jobGrouped）故意沿用任务起点的轮次，跳过。
+ *
+ * 最大值必须按会话分开算：早先用的是一份全局 maxTurn，别的会话残留的大编号
+ * 会把本会话每一条新摘要都顶到 max + 1，摘要生成得越多编号越大，最后就出现
+ * 「突然跳到一百多轮」。而且一旦某条被抬到 100+，后面每条都继续 +1，再也回不去。
  * @returns {boolean} 是否改动了内存里的记录
  */
 function normalizeTurnLabels(list) {
-  let maxTurn = 0
+  const maxBySession = new Map()
   let changed = false
   const ordered = [...list].sort((left, right) => (left.at || 0) - (right.at || 0) || (left.seq || 0) - (right.seq || 0))
   for (const item of ordered) {
     if (!Number.isInteger(item.turn) || item.turn < 1) continue
     if (typeof item.jobId === 'string' && item.jobId !== '') continue
     if (item.jobGrouped === true) continue
+    const sessionId = typeof item.sessionId === 'string' ? item.sessionId : ''
+    let maxTurn = maxBySession.get(sessionId) || 0
     // 进度条目的轮次来自客户端的 turn/start 事件，是可靠的；只修正摘要这类
     // Host 用 countUserTurns 算出来的编号，别把延迟到达的进度也一起改掉。
     if (item.kind === 'progress') {
-      if (item.turn > maxTurn) maxTurn = item.turn
+      if (item.turn > maxTurn) maxBySession.set(sessionId, item.turn)
       continue
     }
     if (item.turn < maxTurn) {
       item.turn = maxTurn + 1
       changed = true
     }
-    if (item.turn > maxTurn) maxTurn = item.turn
+    if (item.turn > maxTurn) maxBySession.set(sessionId, item.turn)
+  }
+  return changed
+}
+
+/**
+ * 旧版本没有拿到事件轮次时写入过大编号（100、196……）：同一会话的真实轮次只有
+ * 个位数，这些条目在「会话回顾」里会排在最新几轮上面，看起来像突然跳轮。
+ *
+ * 用会话日志把「条目写入时的 seq 落在哪一轮」还原出来（turn/start 事件带轮次），
+ * 只把明显偏大的编号降回去，绝不上调：偏小是压缩造成的旧问题，交给
+ * normalizeTurnLabels 顺延；后台任务条目故意挂任务起点轮次，不碰。
+ * @returns {boolean} 是否改动了内存里的记录
+ */
+function repairTurnLabels(list, turnAtSeq) {
+  if (typeof turnAtSeq !== 'function') return false
+  let changed = false
+  for (const item of list) {
+    if (!Number.isInteger(item.turn) || item.turn < 1) continue
+    if (!Number.isInteger(item.seq) || item.seq < 0) continue
+    if (typeof item.jobId === 'string' && item.jobId !== '') continue
+    if (item.jobGrouped === true) continue
+    let actual = 0
+    try {
+      actual = Number(turnAtSeq(item.sessionId, item.seq))
+    } catch {
+      actual = 0
+    }
+    if (!Number.isInteger(actual) || actual < 1) continue
+    // 只修「编大了」；真实轮次比记录还大说明是压缩后的旧编号或日志被裁剪，别动。
+    if (item.turn > actual) {
+      item.turn = actual
+      changed = true
+    }
   }
   return changed
 }
@@ -109,7 +148,7 @@ function regroupJobEntries(list) {
   return changed
 }
 
-export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () => {} }) {
+export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () => {}, turnAtSeq = null }) {
   let entries = null
 
   function load() {
@@ -120,10 +159,12 @@ export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () =>
     } catch {
       entries = []
     }
-    // 旧数据的轮次修正（压缩后的低编号、任务被拆到多个轮次组）在读取时完成；
-    // 下一次 append 的 save 会把结果写回文件。只改内存也不会影响本次显示。
+    // 旧数据的轮次修正（过大编号、压缩后的低编号、任务被拆到多个轮次组）在读取时完成；
+    // 下一次 append / 面板读取的 save 会把结果写回文件。
+    const repaired = repairTurnLabels(entries, turnAtSeq)
     normalizeTurnLabels(entries)
     regroupJobEntries(entries)
+    if (repaired) save()
     return entries
   }
 
@@ -233,7 +274,11 @@ export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () =>
     /** 最新的在前；默认返回这个会话保存的全部条目，避免面板「共 N 条」与实际只显示最近 80 条不一致。 */
     list(sessionId, limit = maxEntries) {
       if (typeof sessionId !== 'string' || sessionId === '') return []
-      return load().filter((item) => item.sessionId === sessionId).slice(-limit).reverse()
+      const list = load()
+      // 面板打开别的会话时，Host 那时才真正加载这个会话；按日志补一次轮次修正。
+      const sessionEntries = list.filter((item) => item.sessionId === sessionId)
+      if (repairTurnLabels(sessionEntries, turnAtSeq)) save()
+      return sessionEntries.slice(-limit).reverse()
     },
 
     /**
