@@ -6,7 +6,6 @@ import {
   createProgressWatch,
   digestOfSamples,
   hostProgressSummaryOf,
-  progressSentenceOf,
   progressWatchEnabled,
   reduceSessionEvent,
   stallMsOf,
@@ -136,12 +135,16 @@ test('the digest keeps only this window and drops command-shaped reasoning', () 
   assert.deepEqual(digest.actions, ['command', 'read'])
   assert.equal(digest.reasoning, '先核对配图路径，再逐篇成文。')
 
-  // 思考里混着命令时不把它带上屏：退回动作，连动作都没有就给一句泛泛的推进。
-  assert.equal(progressSentenceOf('现在要跑 npm run build --filter=web 看看。'), '')
+  // 兜底不复述思考原文：草稿是英文 / 代码 / 半句话时不带上屏，只说动作。
   const commandOnly = hostProgressSummaryOf({ reasoning: '运行 cd /Users/wdxtub/blog && npm test。', actions: ['read'] })
-  assert.match(commandOnly, /还在推进：读文件/)
+  assert.equal(commandOnly, '还在读文件')
   assert.equal(hostProgressSummaryOf({ reasoning: '', actions: [] }), '还在推进，暂时没有新的说明')
-  assert.equal(hostProgressSummaryOf({ reasoning: '这一档已经核对完配图，接下来逐篇成文。' }), '这一档已经核对完配图，接下来逐篇成文。')
+  const englishScratchpad = hostProgressSummaryOf({
+    reasoning: 'Or use unzip XML. Simpler use pandas?',
+    actions: ['command', 'read'],
+  })
+  assert.equal(englishScratchpad, '还在跑命令、读文件')
+  assert.doesNotMatch(englishScratchpad, /unzip|pandas/)
 })
 
 test('the fallback waits out the client grace period and skips empty windows', () => {
@@ -194,7 +197,7 @@ test('sweep writes one local entry per window and never duplicates the client', 
   assert.equal(entry.bucket, 1)
   assert.equal(entry.anchor, T0)
   assert.equal(entry.windowMs, SPAN)
-  assert.match(entry.summary, /还在推进：跑命令/)
+  assert.equal(entry.summary, '还在跑命令')
   // 同一档再扫一次不会写第二条。
   assert.equal(watch.sweep(T0 + SPAN + WATCH_GRACE_MS + 60000), 0)
   // 第二档有活动、过了让出期，才补下一条。

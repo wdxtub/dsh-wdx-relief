@@ -2104,22 +2104,24 @@ window.__ModuleLoader__.load({
       return /\/Users\/|\/home\/|\s--[A-Za-z][\w-]*|`[^`]+`|;\s*(?:do|done|then|fi)\b|&&|\|\||\$\{[A-Za-z_]|\$[A-Za-z_][\w]*|^\s*(?:sudo|cd|export|while|for|if|nohup|source)\s/u.test(String(text || ''))
     }
 
-    /** 模型失败时的本地兜底：思考片段里第一句不含命令的话 > 这段在做什么动作。 */
+    /**
+     * 模型失败时的本地兜底：只说这一段做了什么动作，不抄思考原文。
+     *
+     * 思考是模型的草稿：常常是英文、带代码片段或写一半的句子（`(conte…`、
+     * `- **No subtitles!`、`[[工作台.base#视图名]]?`）。它在这个窗口里只用于
+     * 喂给模型改写；模型没写成时，宁可只说「在运行命令、读取」这种能核对的事实，
+     * 也不要把草稿直接贴上「会话回顾」——那正是让人看不懂的那类进度。
+     */
     function progressLocalSummary(digest, actions, t) {
-      var reasoning = String((digest && digest.reasoning) || '')
-        .replace(/<[^>]*signature[^>]*>/gu, ' ')
-        .replace(/\s+/gu, ' ')
-        .trim()
-      if (reasoning !== '') {
-        var sentences = reasoning.match(/[^。！？!?]{6,}[。！？!?]/gu) || [reasoning]
-        for (var index = 0; index < sentences.length; index += 1) {
-          if (!containsCommandText(sentences[index])) return clipText(sentences[index], 160)
-        }
+      var labels = []
+      for (var index = 0; index < actions.length && labels.length < 3; index += 1) {
+        var label = String(actions[index] || '').replace(/ ×\d+$/u, '').trim()
+        if (label !== '') labels.push(label)
       }
-      if (actions.length > 0) {
-        return trf(t, 'progress.doing', { actions: actions.slice(0, 3).join('、') }, '在' + actions.slice(0, 3).join('、'))
+      if (labels.length > 0) {
+        return trf(t, 'progress.doing', { actions: labels.join('、') }, '在' + labels.join('、'))
       }
-      // 这里只会在「窗口里有事件、但没有思考也没有新动作」时走到：说「在推进」比
+      // 这里只会在「窗口里有事件、但没有任何动作」时走到：说「在推进」比
       // 说「没有新输出」准确，后者只留给真正的空窗口（空窗口已经不发进度了）。
       if (digest && Number(digest.events) > 0) return tr(t, 'progress.activityOnly', '在推进，暂无新的说明')
       return tr(t, 'progress.noOutput', '这段时间没有新输出')

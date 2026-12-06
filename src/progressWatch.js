@@ -5,10 +5,9 @@
  * 这里改成 Host 自己看会话事件，按同一个间隔补一条**本地**进度（不调模型）：
  * - 客户端还在时它先写，Host 晚了 `graceMs` 才补，谁先写谁算，去重键完全一致；
  * - 这一档没有事件（等你回答、等审批、长命令没吐字）就不写，和客户端同一规则；
- * - 摘要只用思考片段最后一两句话和动作动词，命令和路径不带出来。
+ * - 摘要只用动作动词，不复述思考片段：草稿里常是英文、代码和半句话，
+ *   贴到面板上读起来像乱码，也不该把模型的内部草稿当作给用户看的进展。
  */
-
-import { looksLikeCommand } from './recap.js'
 
 export const DEFAULT_STALL_MS = 600000
 export const MIN_STALL_MS = 60000
@@ -117,26 +116,6 @@ function toolVerbOf(name) {
   return VERBS[tail] || VERBS[raw] || 'other'
 }
 
-function clipText(value, maxChars) {
-  const text = String(value ?? '').replace(/\s+/g, ' ').trim()
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars).trim()}…`
-}
-
-/** 取最后一句完整的话，去掉代码/命令味道太重的句子。 */
-export function progressSentenceOf(reasoning) {
-  const text = String(reasoning ?? '').replace(/<[^>]*signature[^>]*>/gu, ' ').replace(/\s+/gu, ' ').trim()
-  if (text === '') return ''
-  const sentences = text.match(/[^。！？!?]{8,}[。！？!?]/gu) || [text]
-  for (let index = sentences.length - 1; index >= 0; index -= 1) {
-    const sentence = sentences[index].trim()
-    if (sentence === '') continue
-    const clipped = clipText(sentence, 160)
-    if (looksLikeCommand(clipped)) continue
-    return clipped
-  }
-  return ''
-}
-
 /** 这一段时间窗里的思考 + 动作，压成摘要模型（以及本地兜底）能吃的两段。 */
 export function digestOfSamples(samples, from, to) {
   let reasoning = ''
@@ -158,16 +137,20 @@ export function digestOfSamples(samples, from, to) {
   return { reasoning, actions, events }
 }
 
-/** 本地兜底文案：先尝试思考里的一整句，再退到动作动词，最后一句泛泛的推进。 */
+/**
+ * 本地兜底文案：只用动作动词，不抄思考原文。
+ *
+ * 思考片段是模型自己的草稿（常常是英文、夹着代码和只写了一半的句子），
+ * Host 没有模型可以改写它，所以只说「这段时间在做什么」，能核对、也不会
+ * 把草稿里的半句话当成进展。
+ */
 export function hostProgressSummaryOf(digest, lang = 'zh') {
   const english = lang === 'en'
-  const sentence = progressSentenceOf(digest && digest.reasoning)
-  if (sentence !== '') return sentence
   const labels = (digest && Array.isArray(digest.actions) ? digest.actions : [])
     .map((verb) => VERB_LABELS[verb] || VERB_LABELS.other)
     .slice(0, 3)
   if (labels.length > 0) {
-    return english ? `Still working: ${labels.join(', ')}` : `还在推进：${labels.join('、')}`
+    return english ? `Still working: ${labels.join(', ')}` : `还在${labels.join('、')}`
   }
   return english ? 'Still running; no new explanation yet' : '还在推进，暂时没有新的说明'
 }

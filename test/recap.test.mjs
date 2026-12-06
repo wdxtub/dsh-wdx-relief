@@ -9,6 +9,7 @@ import {
   countUserTurns,
   createRecapService,
   fallbackSummary,
+  generateProgressSummary,
   generateSummary,
   limitWords,
   looksLikeCommand,
@@ -17,6 +18,7 @@ import {
   sanitizeSummary,
   similarity,
   trimUnfinished,
+  usableProgressText,
   unfinishedEnding,
 } from '../src/recap.js'
 
@@ -451,7 +453,7 @@ test('generateSummary fragments the sentence when retries also stop mid-way', as
   assert.equal(result.text, '确认改名并替换表前缀…')
 })
 
-test('generateSummary rejects a stream that never finishes', async () => {
+test('generateSummary retries a stream that never finishes once, then rejects', async () => {
   let calls = 0
   const llm = {
     stream() {
@@ -467,6 +469,53 @@ test('generateSummary rejects a stream that never finishes', async () => {
     recap: { user: '改名', assistant: '待确认', question: null },
     maxWords: 40,
   })
+  // 流没收到 finish 属于「传输中断」，先原地重试一次再退回本地兜底。
+  assert.equal(calls, 2)
+  assert.equal(result, null)
+})
+
+test('a transient model failure is retried once before falling back', async () => {
+  let calls = 0
+  const llm = {
+    stream() {
+      calls += 1
+      if (calls === 1) {
+        return (async function* () {
+          const error = new Error('socket hang up')
+          error.code = 'TRANSPORT'
+          throw error
+        })()
+      }
+      return fakeStream('修测试，已修好')
+    },
+  }
+  const result = await generateSummary({
+    llm,
+    defaultSelection: () => ({ provider: 'p', model: 'fast' }),
+    recap: { user: '修测试', assistant: '好了', question: null },
+    maxWords: 40,
+  })
+  assert.equal(calls, 2)
+  assert.equal(result.text, '修测试，已修好')
+})
+
+test('an auth failure is not retried', async () => {
+  let calls = 0
+  const llm = {
+    stream() {
+      calls += 1
+      return (async function* () {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH', message: 'bad key' } } }
+      })()
+    },
+  }
+  const result = await generateSummary({
+    llm,
+    defaultSelection: () => ({ provider: 'p', model: 'fast' }),
+    recap: { user: '修测试', assistant: '好了', question: null },
+    maxWords: 40,
+  })
+  // 鉴权重试也没用：只打一次，直接退回本地摘要。
   assert.equal(calls, 1)
   assert.equal(result, null)
 })
@@ -615,6 +664,38 @@ test('summarizeProgress drops a command-shaped model answer and keeps the local 
   }), null)
 })
 
+test('usableProgressText rejects a scratchpad copy and the wrong language', () => {
+  const scratch = 'Or use unzip XML. Simpler use pandas?'
+  assert.equal(usableProgressText('先核对样本量，再更新筛选规则。', { lang: 'zh' }), true)
+  // 中文界面不接受整段英文。
+  assert.equal(usableProgressText(scratch, { lang: 'zh' }), false)
+  // 整段照抄思考原文（模型和界面语言一致也一样）不作数。
+  assert.equal(usableProgressText(scratch, { lang: 'en', reasoning: scratch }), false)
+  const chinese = '先核对三领域的样本量，再更新筛选规则。'
+  assert.equal(usableProgressText(chinese, { lang: 'zh', reasoning: chinese }), false)
+  // 只是意思相近、不是逐字照抄的，仍然接受。
+  assert.equal(usableProgressText('还在核对三领域的样本，分层规则继续验证。', { lang: 'zh', reasoning: chinese }), true)
+})
+
+test('summarizeProgress drops a copied scratchpad or English output', async () => {
+  let calls = 0
+  const service = createRecapService({
+    config: config(),
+    sessions: { get: () => ({ seq: 1, deriveMessages: () => [message('user', '继续校准筛选')] }) },
+    llm: () => ({ stream: () => { calls += 1; return fakeStream('Or use unzip XML. Simpler use pandas?') } }),
+    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+  })
+  assert.equal(await service.summarizeProgress('s1', {
+    turn: 2,
+    bucket: 1,
+    windowMs: 600000,
+    lang: 'zh',
+    digest: { reasoning: 'Or use unzip XML. Simpler use pandas?', actions: ['运行命令 ×2'] },
+  }), null)
+  // 同一个候选重试一次仍不接受，就交给路由用本地动作摘要。
+  assert.equal(calls, 2)
+})
+
 test('progress summaries include background jobs and can be built from job output alone', async () => {
   const calls = []
   const service = createRecapService({
@@ -696,6 +777,56 @@ test('progress summaries include background jobs and can be built from job outpu
     digest: { reasoning: '', actions: [], jobs: [{ label: '', status: '', line: '' }, null, 'nope'] },
   }), null)
   assert.equal(emptyCalls, 0)
+})
+
+test('auxiliary model calls pick the lowest reasoning effort and leave room for the answer', async () => {
+  const calls = []
+  const llm = {
+    listProviders: () => [{ id: 'p' }],
+    listModels: async () => [{ id: 'flash' }],
+    resolveModelInfo: async (provider, model) => ({
+      provider,
+      id: model,
+      name: 'Flash',
+      reasoning: { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] },
+    }),
+    stream(options) { calls.push(options); return fakeStream('已完成迁移，测试通过。') },
+  }
+  await generateSummary({
+    llm,
+    defaultSelection: () => ({ provider: 'p', model: 'flash' }),
+    recap: { user: '迁移', assistant: '已迁移', question: null },
+    maxWords: 40,
+  })
+  // 推理和正文共用 maxTokens：低档思考 + 更宽的预算，才不会被 length 截断。
+  assert.equal(calls[0].reasoningEffort, 'low')
+  assert.equal(calls[0].maxTokens, 2048)
+
+  calls.length = 0
+  const progress = await generateProgressSummary({
+    llm,
+    defaultSelection: () => ({ provider: 'p', model: 'flash' }),
+    progress: { goal: '迁移', fromMinute: 1, toMinute: 10, reasoning: '先改脚本再跑回归', actions: ['修改 a.js'] },
+    lang: 'zh',
+    maxWords: 80,
+  })
+  assert.equal(progress.text, '已完成迁移，测试通过。')
+  assert.equal(calls[0].reasoningEffort, 'low')
+  assert.equal(calls[0].maxTokens, 2048)
+
+  // 不支持 reasoning effort 的模型：不要伪造这个字段。
+  calls.length = 0
+  const plain = {
+    ...llm,
+    resolveModelInfo: async (provider, model) => ({ provider, id: model, name: 'Flash' }),
+  }
+  await generateSummary({
+    llm: plain,
+    defaultSelection: () => ({ provider: 'p', model: 'flash' }),
+    recap: { user: '迁移', assistant: '已迁移', question: null },
+    maxWords: 40,
+  })
+  assert.equal('reasoningEffort' in calls[0], false)
 })
 
 test('summarizeProgress uses the real window offsets for the prompt window', async () => {

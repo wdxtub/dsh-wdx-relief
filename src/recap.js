@@ -16,8 +16,8 @@ import { messageText } from './prediction.js'
 const MAX_SUMMARY_INPUT_USER = 700
 const MAX_SUMMARY_INPUT_ASSISTANT = 1200
 const MAX_SUMMARY_CHARS = 120
-const MAX_OUTPUT_TOKENS = 512
-const SUMMARY_TIMEOUT_MS = 8000
+const MAX_OUTPUT_TOKENS = 2048
+const SUMMARY_TIMEOUT_MS = 12000
 
 export const DEFAULT_MIN_TURNS = 1
 export const DEFAULT_COOLDOWN_TURNS = 1
@@ -461,9 +461,13 @@ export async function resolveModelCandidates({
   return candidates.slice(0, Math.max(1, limit))
 }
 
-async function streamOnce({ service, candidate, system, prompt, maxWords, signal, timeoutMs }) {
+async function streamOnce({ service, candidate, system, prompt, maxWords, signal, timeoutMs, reasoningEffort = '' }) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
   const onAbort = () => controller.abort()
   if (signal) {
     if (signal.aborted) controller.abort()
@@ -477,9 +481,13 @@ async function streamOnce({ service, candidate, system, prompt, maxWords, signal
       model: candidate.model,
       system,
       messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-      maxTokens: Math.min(MAX_OUTPUT_TOKENS, Math.max(96, maxWords * 6)),
+      // 预算是「思考 + 正文」合在一起：推理模型会把 token 花在思考上，
+      // 预算太紧时正文根本轮不到（见下方 lowestReasoningEffort）。这里给足
+      // 余量，不为省几百 token 冒「思考写完、正文为空」的失败。
+      maxTokens: MAX_OUTPUT_TOKENS,
       temperature: 0.3,
       signal: controller.signal,
+      ...reasoningEffort === '' ? {} : { reasoningEffort },
     })
     for await (const chunk of stream) {
       if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
@@ -488,48 +496,125 @@ async function streamOnce({ service, candidate, system, prompt, maxWords, signal
         const kind = chunk.reason && chunk.reason.kind
         if (kind === 'error' || kind === 'aborted') {
           const failure = chunk.reason && chunk.reason.failure
-          throw new Error(failure && failure.message ? failure.message : `model stream ${kind}`)
+          const error = new Error(failure && failure.message ? failure.message : `model stream ${kind}`)
+          // 我们的超时和调用方取消都表现为 aborted，但只有前者值得重试。
+          error.code = kind === 'aborted' && timedOut
+            ? 'TIMEOUT'
+            : (failure && typeof failure.code === 'string' ? failure.code : (kind === 'aborted' ? 'ABORTED' : 'UNKNOWN'))
+          throw error
         }
-        if (kind === 'length') throw new Error('model output truncated')
+        if (kind === 'length') {
+          const error = new Error('model output truncated')
+          error.code = 'LENGTH'
+          throw error
+        }
       }
     }
+  } catch (error) {
+    // 适配器直接抛 AbortError / 网络错误时不会走 finish 分支；这里补上 code，
+    // 让调用方能区分「我们自己的超时」和「调用方取消」。
+    if (timedOut && error && typeof error === 'object' && typeof error.code !== 'string') {
+      error.code = 'TIMEOUT'
+    }
+    throw error
   } finally {
     clearTimeout(timer)
     if (signal) signal.removeEventListener('abort', onAbort)
   }
-  if (!finished) throw new Error('model stream ended without finish')
+  if (!finished) {
+    const error = new Error('model stream ended without finish')
+    error.code = 'STREAM_CLOSED'
+    throw error
+  }
   const cleaned = sanitizeSummary(text, maxWords)
-  if (cleaned === '') throw new Error('empty model output')
+  if (cleaned === '') {
+    const error = new Error('empty model output')
+    error.code = 'EMPTY_RESPONSE'
+    throw error
+  }
   return cleaned
+}
+
+/** 值得原地重试一次的失败：超时、传输中断、限流、服务端错误、空响应。 */
+const RETRYABLE_CODES = new Set([
+  'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED', 'RATE_LIMIT', 'SERVER', 'QUOTA', 'EMPTY_RESPONSE',
+  // 适配器没包成 LlmError 时，Node 网络层自己的临时错误码。
+  'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN',
+])
+
+function retryableModelError(error) {
+  const code = error && typeof error.code === 'string' ? error.code : ''
+  if (code === '') return false
+  return RETRYABLE_CODES.has(code) || /^HTTP_(?:429|5\d\d)$/u.test(code)
+}
+
+/**
+ * 摘要这类辅助调用只需要一句结论，不需要模型长篇推理。
+ *
+ * 推理模型的思考 token 与正文共用 `maxTokens`；用默认档（往往是 high/max）
+ * 时，思考能把整个预算吃光，最后 finish 为 `length`、正文为空——这正是
+ * 「进度摘要时不时退回本地兜底」的主要来源。这里取该模型声明的最低档；
+ * 模型不支持 effort 时返回空串，按适配器默认走。
+ *
+ * @returns {Promise<string>} 可传给 `GenerateOptions.reasoningEffort` 的 id
+ */
+async function lowestReasoningEffort(service, candidate, signal) {
+  if (!service || typeof service.resolveModelInfo !== 'function') return ''
+  try {
+    const info = await service.resolveModelInfo(candidate.provider, candidate.model, signal)
+    const efforts = info && info.reasoning && Array.isArray(info.reasoning.efforts) ? info.reasoning.efforts : []
+    const first = efforts.length > 0 ? efforts[0] : null
+    return first && typeof first.id === 'string' ? first.id : ''
+  } catch {
+    // 取不到元数据（旧适配器、路由不可用）就按默认档，不影响生成。
+    return ''
+  }
 }
 
 /**
  * 按模型链尝试生成一段文字；全部失败返回 null，由调用方退回本地兜底。
  * @returns {Promise<{ text: string, provider: string, model: string }|null>}
  */
-async function generateWithChain({ llm, defaultSelection, chain, preferred = '', system, prompt, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, acceptSalvage = true, lock = null }) {
+async function generateWithChain({ llm, defaultSelection, chain, preferred = '', system, prompt, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, acceptSalvage = true, lock = null, validate = null }) {
   const service = typeof llm === 'function' ? llm() : llm
   if (!service || typeof service.stream !== 'function') return null
   const candidates = await resolveModelCandidates({ llm: service, defaultSelection, chain, preferred, lock })
-  // 整条链共享 15 秒预算：便宜模型失败时快速换下一个，不让请求拖住。
-  const deadline = Date.now() + 15000
+  // 整条链共享 30 秒预算：单次最多 12 秒（推理模型偶尔会想久一点），
+  // 失败时仍留得出重试或换下一个候选的时间。
+  const deadline = Date.now() + 30000
   let salvage = null
   for (const candidate of candidates) {
     if (signal && signal.aborted) return null
+    const reasoningEffort = await lowestReasoningEffort(service, candidate, signal)
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const remaining = deadline - Date.now()
       if (remaining <= 0) break
       try {
-        const text = await streamOnce({ service, candidate, system, prompt, maxWords, signal, timeoutMs: Math.min(timeoutMs, remaining) })
+        const text = await streamOnce({ service, candidate, system, prompt, maxWords, signal, timeoutMs: Math.min(timeoutMs, remaining), reasoningEffort })
         if (unfinishedEnding(text)) {
           // 模型写了半句就停（「…表前缀已替换，待」）：先在同一模型上重试一次。
           log(`[wdx-relief] model ${candidate.provider}/${candidate.model} returned a half sentence`)
           salvage = { text, provider: candidate.provider, model: candidate.model }
           continue
         }
+        if (typeof validate === 'function' && !validate(text)) {
+          // 照抄思考原文 / 语言不对：同样当作这一次没写成，重试一次再换下一个模型。
+          // 这种文本不接受 salvage：退回本地动作摘要比上一段草稿更可信。
+          log(`[wdx-relief] model ${candidate.provider}/${candidate.model} returned unusable progress text`)
+          continue
+        }
         return { text, provider: candidate.provider, model: candidate.model }
       } catch (error) {
         log(`[wdx-relief] model ${candidate.provider}/${candidate.model} failed`, error)
+        // 超时 / 传输 / 限流这类失败重试同一个模型一次；鉴权、参数这类重试也没用，
+        // 直接换下一个候选。两次都失败后才退回本地兜底。
+        if (attempt === 0
+          && retryableModelError(error)
+          && !(signal && signal.aborted)
+          && deadline - Date.now() > 1500) {
+          await new Promise((resolve) => setTimeout(resolve, 300))
+          continue
+        }
         break
       }
     }
@@ -651,6 +736,29 @@ export function looksLikeCommand(text) {
   return typeof text === 'string' && COMMAND_LOOKING_RE.test(text)
 }
 
+/**
+ * 进度正文的验收：只能是模型自己改写过的、且和界面语言一致的一段话。
+ *
+ * - 整段照抄思考原文（≥12 字）不要：思考是草稿，常常是英文、夹代码或半句话，
+ *   照抄上屏就是「会话回顾」里最难读的那类条目；
+ * - 中文界面里整段英文不要：便宜模型偶尔会跟着思考语言跑。
+ *
+ * 两种情况都当作「这次没写成」，由路由退回本地动作摘要。
+ */
+export function usableProgressText(text, { lang = 'zh', reasoning = '' } = {}) {
+  const value = typeof text === 'string' ? text.trim() : ''
+  if (value === '') return false
+  const normalized = value.replace(/\s+/gu, '').toLowerCase()
+  const source = String(reasoning ?? '').replace(/\s+/gu, '').toLowerCase()
+  if (normalized.length >= 12 && source !== '' && source.includes(normalized)) return false
+  if (lang !== 'en') {
+    const han = (value.match(/\p{Script=Han}/gu) ?? []).length
+    const latin = (value.match(/[A-Za-z]/gu) ?? []).length
+    if (han < 6 && latin >= 12) return false
+  }
+  return true
+}
+
 export async function generateProgressSummary({ llm, defaultSelection, progress, chain, preferred = '', lang = 'zh', signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, maxWords = DEFAULT_PROGRESS_WORDS, lock = null }) {
   return generateWithChain({
     llm,
@@ -665,6 +773,7 @@ export async function generateProgressSummary({ llm, defaultSelection, progress,
     timeoutMs,
     log,
     acceptSalvage: false,
+    validate: (text) => usableProgressText(text, { lang, reasoning: progress && progress.reasoning }),
   })
 }
 

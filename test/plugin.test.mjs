@@ -451,6 +451,33 @@ test('progress route replaces the local preview with a model-written interval su
   assert.equal(item.activity, '修改 migrate.js；运行命令 ×2')
 })
 
+test('progress route keeps the action summary when the model echoes the scratchpad', async () => {
+  const host = createHostContext('Or use unzip XML. Simpler use pandas?')
+  apply(host.ctx, recapConfig())
+  const entry = {
+    turn: 77,
+    bucket: 2,
+    anchor: 12345,
+    status: 'stalled',
+    summary: '在运行命令、读取',
+    activity: '运行命令 ×3；读取 door3_contact.png',
+    windowMs: 600000,
+    elapsedMs: 620000,
+    silenceMs: 600000,
+    steps: 2,
+    lang: 'zh',
+    digest: { reasoning: 'Or use unzip XML. Simpler use pandas?', actions: ['运行命令 ×3', '读取 door3_contact.png'] },
+  }
+  const response = await host.route(PROGRESS_PATH).fetch(request({ sessionId: 'session-1', entry }, PROGRESS_PATH))
+  assert.deepEqual(await response.json(), { ok: true, data: { appended: true } })
+  // 草稿英文 + 照抄：同一个候选重试一次后放弃，不写进历史。
+  assert.equal(host.llmCalls(), 2)
+  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1' }, RECAPS_PATH))
+  const item = (await list.json()).data.items[0]
+  assert.equal(item.summary, '在运行命令、读取')
+  assert.equal(item.generated, false)
+})
+
 test('progress route keeps the local summary when the recap model is off', async () => {
   const host = createHostContext()
   apply(host.ctx, recapConfig({ recap: false }))
@@ -1055,7 +1082,10 @@ test('progress fires while tools keep running without a reply', () => {
   const entry = client.progressEntryOf(view, settings, t, entries)
   assert.equal(entry.bucket, 1)
   assert.equal(entry.anchor, 0)
-  assert.match(entry.summary, /继续排查/)
+  // 本地兜底只报动作，不复述思考草稿：模型没写成时也不会把「继续排查」这种
+  // 内部片段当成给用户看的进展。
+  assert.equal(entry.summary, '在运行命令')
+  assert.doesNotMatch(entry.summary, /继续排查/)
   assert.equal(entry.digest.reasoning, '继续排查')
   assert.equal(entry.windowMs, 600000)
 
@@ -1161,6 +1191,30 @@ test('progress stays quiet while the turn waits for the user', () => {
   assert.equal(client.progressDueOf(asked, { progress: true, stallMs: 600000 }, {}), null)
   const decided = [...approvals, { type: 'event', event: { type: 'approval/decided', seq: 3, time: 800000, data: { id: 'a1', outcome: 'allowed-once' } } }]
   assert.equal(client.deriveTurnView(decided, 800100).awaiting, '')
+})
+
+test('local progress never echoes the model scratchpad when there are no actions', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+  const client = loaded.factory((id) => {
+    if (id === 'react') return { createElement() {}, useState() {}, useEffect() {}, useRef() {}, useLayoutEffect() {} }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+  const t = (key) => key
+  const entries = [
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: 0, data: { turn: 2 } } },
+    { type: 'event', event: { type: 'step/start', seq: 2, time: 0, data: { turn: 2, step: 1 } } },
+    { type: 'transient', event: { type: 'assistant/live-chunk', seq: 3, time: 300000, data: { turn: 2, step: 1, chunk: { type: 'reasoning-delta', text: 'Or use unzip XML. Simpler use pandas?' } } } },
+  ]
+  const view = client.deriveTurnView(entries, 620000)
+  const entry = client.progressEntryOf(view, { stallMs: 600000 }, t, entries)
+  assert.equal(entry.bucket, 1)
+  // 这一档没有工具动作：宁可用泛泛的一句，也不把英文草稿原样贴到「会话回顾」。
+  assert.equal(entry.summary, '在推进，暂无新的说明')
+  assert.doesNotMatch(entry.summary, /unzip|pandas/)
 })
 
 test('background jobs surface their latest output and record progress', () => {
@@ -2528,7 +2582,8 @@ test('the Host fallback writes a progress entry through apply with no client aro
   assert.equal(entries[0].host, true)
   assert.equal(entries[0].generated, false)
   assert.equal(entries[0].turn, 1)
-  assert.match(entries[0].summary, /还在推进/)
+  // Host 本地补记也只用动作，不复述思考草稿。
+  assert.equal(entries[0].summary, '还在跑命令')
 })
 
 test('the Host fills progress entries while no page is open', () => {
