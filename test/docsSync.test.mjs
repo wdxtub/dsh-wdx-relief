@@ -131,6 +131,42 @@ test('guide.md config table lists every active Config key from index.js', () => 
   assert.deepEqual(stale, [], `guide.md config table documents removed/legacy keys: ${stale.join(', ')}`)
 })
 
+test('guide.md config table enum values match the schema unions', () => {
+  // Recurring failure mode (found by the 2026-12-08 ablation): the table lists
+  // a key but omits enum values the schema accepts (defaultTab missing
+  // `untouched`, verbosity missing legacy `model`). For every config key whose
+  // schema is Schema.union([...]), every union member must appear in that
+  // key's table row.
+  const schemaSrc = read('../index.js')
+  const start = schemaSrc.indexOf('export const Config = Schema.object({')
+  const block = schemaSrc.slice(start + 'export const Config = Schema.object('.length)
+  // Simpler robust pass: regex over the source for `key: Schema.union([...'...'])`
+  const simple = new Map()
+  const re = /(\w+):\s*Schema\.union\(\[([^\]]+)\]/g
+  let m
+  while ((m = re.exec(schemaSrc))) {
+    const vals = [...m[2].matchAll(/'([^']+)'/g)].map((x) => x[1])
+    if (vals.length) simple.set(m[1], vals)
+  }
+  const guide = read('../docs/guide.md')
+  const rows = new Map()
+  for (const l of guide.split('\n')) {
+    const rm = l.match(/^\|\s*`([^`]+)`\s*\|/)
+    if (rm) rows.set(rm[1], l)
+  }
+  const missing = []
+  for (const [key, vals] of simple) {
+    const row = rows.get(key)
+    if (!row) continue // key-presence lint covers missing keys
+    for (const v of vals) {
+      if (!row.includes(`\`${v}\``) && !row.includes(v)) {
+        missing.push(`${key} missing enum value \`${v}\``)
+      }
+    }
+  }
+  assert.deepEqual(missing, [], `guide.md config table rows omit schema enum values: ${missing.join('; ')}`)
+})
+
 test('guide.md recap switch count matches the schema boolean toggles', () => {
   // The turn-line section quotes a switch count in prose ("N 个开关"). The
   // schema is the source of truth: count the active recap* boolean toggles.

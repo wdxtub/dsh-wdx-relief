@@ -41,7 +41,7 @@ HMR 生效。
 | `recapActivity` | `false` | 活动流水开关：读文件 / 跑命令 / 改代码，本地生成 |
 | `recapModel` | `''` | 摘要与进度的必选模型（`provider/model`）缺省值。设置页下拉选择存在本地 `recap-model.json` 并即时生效；这里留空时 Host 取模型目录第一个 |
 | `recapModelChain` | `''` | 失败后备选（可选）：设置页是下拉，存一条 `provider/model`；兼容手写多条（按顺序再试） |
-| `defaultTab` | `recaps` | 右侧栏面板默认 Tab：`recaps` / `btw` |
+| `defaultTab` | `recaps` | 右侧栏面板默认 Tab：`recaps` / `btw`（旧值 `untouched` 仍被 schema 接受，仅为兼容旧配置；界面不提供，实际按 `recaps` 处理） |
 | `verbosity` | `low` | `low` / `medium` / `high`（旧值 `model` 仍兼容） |
 | `actionable` | `true` | 便于行动：先结果/下一步、保留风险 |
 | `eli5` | `true` | 默认用 ELI5 的方式说话，用户要求时再深入讲解 |
@@ -93,7 +93,7 @@ bundle 层只声明入口和输入层的开关，其余字段由 schema 默认�
 
 ## 输入框上的一行
 
-这一行是**逐轮**的，不是会话级的；它回答「这一轮在做什么、到哪了」。四个开关，默认开实时进度和语义摘要：
+这一行是**逐轮**的，不是会话级的；它回答「这一轮在做什么、到哪了」。四个开关，默认全开（实时进度、语义摘要、后台任务进度；活动流水默认关）：
 
 | 片段 | 来源 | 成本 |
 |---|---|---|
