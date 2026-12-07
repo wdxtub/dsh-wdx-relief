@@ -45,7 +45,7 @@ HMR 生效。
 | `verbosity` | `low` | `low` / `medium` / `high`（旧值 `model` 仍兼容） |
 | `actionable` | `true` | 便于行动：先结果/下一步、保留风险 |
 | `eli5` | `true` | 默认用 ELI5 的方式说话，用户要求时再深入讲解 |
-| `style` | `default` | `default` / `professional` / `friendly` / `blunt` / `follow` |
+| `style` | —（未设置） | `default` / `professional` / `friendly` / `blunt` / `follow`；未设置时按旧字段 `writingStyle` / `baseStyle` 推断，都没有则取 `default` |
 | `customInstructions` | `''` | 最多 2000 字 |
 | `toolRepair` | `true` | 工具调用泄漏守卫总开关 |
 | `toolRepairJson` | `true` | 参数 JSON 损坏自动重发：工具调用参数非法时追加纠正、重试这一步 |
@@ -93,7 +93,7 @@ bundle 层只声明入口和输入层的开关，其余字段由 schema 默认�
 
 ## 输入框上的一行
 
-这一行是**逐轮**的，不是会话级的；它回答「这一轮在做什么、到哪了」。四个开关，默认全开（实时进度、语义摘要、后台任务进度；活动流水默认关）：
+这一行是**逐轮**的，不是会话级的；它回答「这一轮在做什么、到哪了」。四个开关，默认开三个（实时进度、语义摘要、后台任务进度；活动流水默认关）：
 
 | 片段 | 来源 | 成本 |
 |---|---|---|
