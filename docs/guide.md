@@ -101,40 +101,26 @@ bundle 层只声明入口和输入层的开关，其余字段由 schema 默认�
 | 活动流水 | 同一窗口里的 `tool/call`、`tool/result`、步骤事件 | 本地，零调用 |
 | 语义摘要 | `POST /api/wdx-relief/recap`，Host 用选定的摘要模型概括最近一轮 | 每轮一次模型调用 |
 
-状态条把四种情况分开：运行中（只剩蓝色脉冲点；正文区的过程行已经在写当前动作和思考，这行不再复述，也不再重复它的耗时，而是直接取「会话回顾」里这一轮最新一条进度摘要（前面带它被记下的时间点，和面板同一段文字，Host 用选定的模型写成））、无新输出（警示色，超过阈值且连事件都没有，并写明静默了多久）、等你回答 / 待批准（带工具名）、已完成（只留一个绿点）/ 已取消 / 出错（带失败原因）/ 已中断。状态只用颜色区分：蓝=运行中、绿=完成、红=出错或拦截、橙=等你反馈或卡住、灰=取消或中断；异常态在点后仍写一句原因。结束态的轮次和用时压成 `#2 · ◷ 8:40`（完整说法在鼠标悬停和无障碍标签里），把宽度让给摘要。单行只挂进度、摘要和后台任务；展开后给同一份回顾里的「回复」原文和摘要，本轮要求不再抄一遍。进度记录看的是「距上一次给用户的正文回复多久」：工具调用和思考不会重置这个计时，所以一直跑工具、一直思考也会在 10 分钟时记一条这个时间窗的思路摘要。这一行出现后会钉住到本轮结束；状态条仍按实时事件判断，事件恢复后回到运行中（脉冲点）。行上那条摘要表示「最后一次记下来的进展」，页面被遮挡、窗口在后台或整页挂起时客户端发不出请求，这段时间不会有新条目——超过一个间隔加宽限还没更新，单行会补一句「已 77 分没更新」（悬停写清原因），而不是让旧时间点冒充当前状态；回到前台如果确实漏了一档会立刻补一条（时间窗截到此刻），离下一次边界不到两分钟则等它。页面完全不在时，Host 自己订阅 `session/event`、按同一间隔与去重键补一条本地进度（不调模型，和客户端的模型摘要同为「进度」条目，客户端在时它让出两分钟）。普通轮次结束后不会常驻「已完成」：只有生成了语义摘要、开了活动流水、或这一轮曾久到需要提示时才保留完成态。行尾的 ▾/▴ 图标在单行和完整块之间切换（和「›」同一套 14px 箭头，完整说明在悬停提示和无障碍标签里）；编辑输入框时这一行照常显示，消息发出去（新一轮开始）才让位；「›」直接打开右侧栏的「会话回顾」，落到这一轮并自动展开、滚过去，同时重读历史。
+这一行只回答「这一轮在做什么、到哪了」，永不进入模型上下文。状态语义：蓝=运行中（只留脉冲点，不复述过程行已有的动作与耗时）、绿=完成、红=出错或拦截、橙=等你反馈或卡住、灰=取消或中断；异常态在点后仍写一句原因。进度计时的锚点是「距上一次给用户的正文回复」：工具调用和思考不重置它。行上摘要表示「最后一次记下来的进展」，过期会明说（「已 N 分没更新」），不让旧时间点冒充当前状态；页面不在前台时由 Host 兜底补本地进度（去重键与客户端一致）。具体阈值、去重、兜底与过期判定都由 `test/progressWatch.test.mjs`、`test/recap.test.mjs` 和 `src/progressWatch.js` 的导出常量保证，这里不重复。
 
 1. 固定注册在 `conversation.input.dock`（输入框上方），不再提供上下位置选项。
 2. 活动流水只读 `ctx.sessions.binding(sessionId).eventSource`；窗口变化时 React
    重算。**不写会话、不写命令日志、不注入 prompt**。
-3. 轮次结束后，客户端按 `sessionId + turn` 去重请求一次回顾。Host 只读
-   `session.deriveMessages()`，取最近一轮真人用户/助手文本，门限固定为：
-   - 从第 1 轮用户消息就开始（`minTurns` 默认 1）；
-   - 每轮更新；新摘要与已显示的摘要词集合 Jaccard 相似度 ≥ 0.9 时沿用上一行的文字，但历史仍保留当轮一条；
-   - 词预算 40，中文按字、英文按词。
-   这些阈值不再作为配置暴露。
-4. 候选顺序：`recapModel`（设置里的「摘要与进度模型」）→ `recapModelChain`（可选的失败后备选）。没配 `recapModel` 时取模型目录里的第一个；**没有自动挑便宜模型这一步，也不追加当前默认模型**——两者都失败就退回本地摘要。只有目录完全读不出来（`listProviders`/`listModels` 不可用）时，才退到部署默认模型 `agentDefaultModel.currentSelection()` 保证摘要还能生成。裸模型 id 会先在默认 provider 下解析，再按 id 查各 provider 目录。每个候选调用前会按模型元数据取最低推理档（`lowestReasoningEffort`），输出预算放宽到 2048 token——推理模型的思考 token 与正文共用 `maxTokens`，预算太紧时思考会把正文挤成空；单次超时 12 秒、整条链 30 秒。同一候选遇到超时 / 传输中断 / 限流 / 5xx / 空响应会原地重试一次（鉴权、参数错误不重试，直接换候选）；凭证缺失、连续超时等仍会继续试下一个候选；全部失败时退回「要求 · 结果」的本地短拼接（进度退回本地动作摘要），并在响应里带 `degraded: true`。
-5. 模型写了半句就停时（没有句末标点，且最后一个分句只剩 1-2 个字，例如
-   `…表前缀已替换，待`），先在同一模型上重试一次；仍不完整就截到最后一个分句边界并补省略号。
-   流式响应没有 `finish`、或 `finish` 为 `length`（尤其推理模型把 maxTokens 花在思考上、正文为空）
-   也按失败处理：临时错误原地重试一次，仍失败就换下一个候选或退回本地拼接，避免把半句留在面板上。
-6. 摘要不再依赖面板在前台：每轮 `turn/end` 时 Host 同步拍下这一轮的消息快照，
-   直接调用服务里的 `recapCaptured` 生成摘要；切走会话、关掉面板、
-   整页刷新都不会漏。客户端同一刻也在请求时，按轮次内容缓存 + inFlight 合并成一次模型调用。
-   子会话（`header.origin === 'subagent'`）跳过，不在会话列表里也不该占一份历史。
-7. 设置页的「摘要与进度模型」是一个**必选**下拉框（模型目录来自 `POST /api/wdx-relief/recap-models`，默认选中目录第一个，没有「自动」选项）；下面还有一个可选的「失败后备选」下拉。两个下拉都是**选完立即生效**：每次选择直接调 `action: 'set'` 写本地 `$DSH_HOME/wdx-relief/recap-model.json`，不走设置表单的保存按钮，也不受 Host 配置 schema 版本差异影响；响应里带回新的**实际使用顺序**（首选 / 备选，来自同一条 `resolveModelCandidates` 解析，带来源标签）。`action: 'reset'` 清掉本地偏好，回到插件 Config 缺省值。
-8. 摘要按轮次内容缓存；同一条 `(turn, user, assistant, question)` 只生成一次。
-   真正生成的新摘要追加到 `$DSH_HOME/wdx-relief/recaps.json`（最多 300 条），
-   右侧 WDX Relief 页面的「会话回顾」Tab 通过 `POST /api/wdx-relief/recaps` 读取；
-   Tab 顶部显示条数，可「清空」当前会话的历史（body 带 `clear: true`）。
-   重复摘要（重启后同一轮重新生成、文字没变）不会再记一条。
-9. 运行中每 `recapStallSeconds`（默认 600 秒 = 10 分钟）没给用户回复，客户端从事件窗口里取出这个时间窗的
-   思考片段和去掉参数的动作，连轮次、总耗时和等待时长一起 `POST /api/wdx-relief/progress`；Host 用选定的模型写成
-   一条叙述性进度（在解决什么、推进到哪），失败时保留客户端的动作摘要（只说这一档做了什么，不复述思考），再追加到同一份 `recaps.json`。
-   同一轮同一档只发一次；Host 再按 `(sessionId, turn, anchor, bucket)` 去重，刷新页面也不会重复。
-   只有档位刚跨过去（距边界不超过「间隔的一半，最多 1 分钟」）才记：切回会话、刷新、从休眠唤醒时，
-   当前档位往往已经过了一大半，这时补记会让下一条边界几十秒后就跟上（看起来像两条只隔 1 分钟），
-   所以过期的档位跳过、等下一档。
-   进度记录和摘要共用「会话回顾」列表，顶部可按「全部 / 摘要 / 进度」筛选，打开期间每 30 秒静默刷新。
+3. 摘要门限是刻意不暴露的实现常量（`minTurns` 1、Jaccard 0.9、词预算 40，见
+   `src/recap.js` 导出与 `test/recap.test.mjs`）：参数一多用户不会调，只会关掉。
+4. 模型链：`recapModel` → 可选 `recapModelChain` → 本地摘要。**没有自动挑便宜模型，
+   也不追加默认模型**；只有模型目录完全读不出来才退到部署默认模型。调用前取最低
+   推理档、输出预算 2048 token（推理模型的思考与正文共用 `maxTokens`，预算太紧会把
+   正文挤成空）；半句、`finish: length`、超时都按失败处理并重试/换候选。这些由
+   `test/recap.test.mjs` 覆盖。
+5. 摘要在 Host 的 `turn/end` 上生成快照，不依赖面板在前台；子会话
+   （`header.origin === 'subagent'`）跳过。
+6. 「摘要与进度模型」必选下拉、选完立即生效（写本地 `recap-model.json`，不走
+   设置表单保存），是为了绕开 Host 配置 schema 的版本差异；`recapModel` Config
+   只是缺省值。
+7. 进度按 `(sessionId, turn, anchor, bucket)` 去重，刷新页面不重复；只有档位刚
+   跨过去才记，避免切回会话时补出两条只隔一分钟的记录。判定见
+   `test/progressWatch.test.mjs`。
 
 这一行不读工作区文件，也不解释长报告的全部细节；它只概括最近一轮的要求与结果。
 语义摘要走 `ctx.llm.stream`，不 append 消息、不进入下一次模型请求。
@@ -226,54 +212,6 @@ Host 在 `ctx.systemPrompt` 注册：
   （M2/M3/M4/M7/M8/M9 全链路 mock）。
 - 设置页有独立分组「工具调用守卫」：总开关在顶层，修复提示语言、每轮最多纠正次数、诊断日志收在「高级」折叠里；
   客户端表单字段与 `readToolRepairConfig` 读取的键一一对应，保存后 Host 侧下一个事件即按新值生效。
-
-## 实机验证记录（DSH 0.2.2-rc.1，历史配置页）
-
-- 侧边栏「插件」→ **WDX Relief** bundle 页出现配置区：功能开关（预测）、输入框上的一行、回复方式、工具调用守卫；
-- 下拉框、开关、textarea 均可写入；关闭再打开设置后保持；`--dump-config` 能看到 `verbosity`、`actionable`、`eli5`、`style`、`customInstructions`；
-- Settings 导航不再出现「回复」，General 不再出现预测行（已迁移到插件配置）；
-- 输入框灰字出现、打字隐藏、清空重现，Tab 真正写入 Lexical；
-- 关闭预测开关后不再发预测请求；
-- Host 日志确认预测路由与 `wdx-relief:reply-style` prompt section 注册成功；
-- Node 单测通过。
-
-
-## 0.3.1 验证
-
-- `conversation.input.overlay` 下 `wdx-prediction`（registrant `wdx-relief`，active）；保持 Codex 式输入框灰字。
-- `plugins.bundle.config` 下 `dsh-wdx-relief` 条目仍 active。
-- 配置页改用 `SettingsFormModel` 暂存、`SettingsForm` 保存；`node --test` 27 项通过。
-- `npm pack --dry-run` 确认 `client/client.js`、`locale`、`icon.svg`、`cordis.patch.yml` 都在发布文件里。
-- 浏览器内交互（实际点击、保存、开关、Tab）尚未在本次会话中用浏览器控制复核。
-
-## 0.4.0 验证
-
-- Host 日志出现 `POST /api/wdx-relief/recap`、`POST /api/wdx-relief/progress` 与 `POST /api/wdx-relief/btw` 注册；
-- 客户端注册面新增 `conversation.input.dock` / `conversation.composer.dock` 的 `wdx-turn-line-*` 与右侧栏 `sidebar.right.pane.tab` 的 `wdx-relief` 页面；
-- 面板默认展示「会话回顾」Tab，旁问模型位读取 `ctx.modelDirectories`，选中只影响旁问；
-- `node --test` 覆盖回顾提取 / minTurns / cooldown / 相似度门限 / 模型链、旁问提示词/回答/错误/模型覆盖、今日清单、客户端事件推导与注册面；
-- 浏览器内实际轮次切换、两种 placement、旁问 Tab 与 Markdown 渲染尚未在本次会话中用浏览器控制复核。
-
-## 0.10.0 验证
-
-- 空窗口不再记进度：`collectProgressDigest` 增加 `events` 计数，客户端在 `events === 0` 时不发请求；单测覆盖「等用户回答」与「等审批」两种等待、以及提问回执/审批决定后的恢复。
-- 状态条在等待时显示「等你回答 / 待批准」；`progressDetail` 在 `silenceMs` 为 0 时不再渲染「未回复 0 秒」。
-- 后台任务：客户端注入 `readJobs`（`ctx.get('jobs')`，`dsh-api-job-controller` 提供的 `job.list` / `job.follow`），`TurnRecapDock` 订阅 roster、对每个 running/stopping 任务开观测流，并按任务起点分档写进度；`jobProgressDueOf` 只在本轮结束或停在等回答时放行，避免和轮次进度重复。
-- 任务摘要结合上下文：客户端从事件窗口取本轮用户要求（`turnGoalOf`，旧名 `jobGoalOf`）放进 `digest.goal`，命令式 label 过滤成「bash 任务」（`jobDisplayName`），输出取最近 6 行/≤600 字（`jobOutputTail`）；Host 再从会话取本轮最后回复，`buildProgressPrompt` 中英文都带「本轮目标 / 本轮最后回复 / 还在跑的后台任务」段，只有任务、没有思考/动作时也会调用选定的模型，失败仍退回带「关于「本轮要求」」前缀的本地摘要。
-- 轮次编号：Host 兜底改用 `turn/end` 事件里的 turn，客户端 `/recap` 带上 `view.turn`，避免上下文压缩后 `countUserTurns` 变小导致摘要跳到低轮次。
-- 任务归属：progress 条目新增 `jobId` / `jobName` / `jobGoal`；Host 用 `jobTurnFor(anchor)` 取最早轮次并沿用，`jobGoalFor(anchor)` 保持最初的目标；`recapHistory` 读取时修正压缩造成的低编号、并把同 anchor 的旧任务条目收拢到最早轮次（`jobGrouped` 防回弹）。
-- 分组顺序：`groupRecapEntries` 把带 `jobId` 的条目单独分到「后台任务 · 名称」组（旧条目由 Host 合成 `legacy-<anchor>` id），轮次组按轮次排序（同轮内按时间）；`recapGroupTime` 在任务组显示「任务已运行 …」。
-- `node --test` 143 项通过（新增轮次修正/任务收拢/任务分组/路由归属用例）。
-- 浏览器内实际刷新后的 roster 订阅、观测流与行渲染尚未在本次会话中用浏览器控制复核；需要在有运行中后台任务的会话里刷新页面确认。
-
-## 0.15.0 验证
-
-- 行上的进度摘要会过期：`progressNoteStaleMs` 在「距记录时刻超过一个间隔 + 宽限（默认 1 分 40 秒）」且这一轮没在等你回答/待批准时，给单行补一句「已 77 分没更新」（悬停提示写清「页面不在前台时不写」），时间点不再被读成当前状态。
-- 回到前台会补一条：`progressCatchUpOf` 只在「真漏了一整个间隔、这一档没记过、离下一次边界还有 2 分钟以上」时放行；`visibilitychange` / `focus` / `pageshow` 都算回来，补记的 `windowToMs` 截到此刻，不写到未来。单测覆盖刚记过、等你回答、进度关掉、离边界太近、同档补过。
-- Host 兜底：`src/progressWatch.js` 订阅 `session/event`（`turn/start` / `tool/call` / `assistant/live-chunk` / `assistant/message` / `turn/end` / 审批与提问），每 30 秒 `sweep` 一次，给「这一档有事件、客户端过了 2 分钟还没写」的窗口补一条本地进度（不调模型；句子带命令味就退回动作动词），去重比路由宽一点（同轮同档且时间窗起点相差 ≤1 分钟算同一条）。子会话（`header.origin === 'subagent'`）不参与；`recapProgress` / `recap` / `enabled` 任一关掉就整段停。
-- 面板：Host 补记的条目展开后多一行「来源 · Host 补记（页面不在时）」，普通条目没有这行。
-- `node --test` 201 项通过（新增 `progressWatch.test.mjs`，以及一条走 `apply` 的端到端用例：只用 `session/event` + 假的 30 秒计时器，验证 `host: true` 的条目真的落进 `recaps.json`）。
-- 浏览器内真机回归（窗口遮挡 1 小时后回来、关掉会话页看 Host 补记）尚未在本次会话中用浏览器控制复核。
 
 ## 已知限制
 

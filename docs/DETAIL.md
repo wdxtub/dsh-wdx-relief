@@ -1,6 +1,6 @@
 # WDX Relief
 
-WDX Relief reduces the everyday friction of using DeepSeek Harness. Nine features, all configured in the plugin's own settings below the bundle page (**Plugins → Installed plugins → WDX Relief**); nothing is added to the DSH Settings navigation.
+WDX Relief reduces the everyday friction of using DeepSeek Harness. Seven features, all configured in the plugin's own settings below the bundle page (**Plugins → Installed plugins → WDX Relief**); nothing is added to the DSH Settings navigation.
 
 ![WDX Relief configuration](bundle-config.webp)
 

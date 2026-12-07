@@ -1,6 +1,6 @@
 # WDX Relief
 
-WDX Relief 降低 DeepSeek Harness 的日常使用摩擦。九个功能，全部配置在插件自己的设置里（**插件 → 已安装插件 → WDX Relief** 的 bundle 页面下方），不往 DSH 的 Settings 导航里加页面。
+WDX Relief 降低 DeepSeek Harness 的日常使用摩擦。七个功能，全部配置在插件自己的设置里（**插件 → 已安装插件 → WDX Relief** 的 bundle 页面下方），不往 DSH 的 Settings 导航里加页面。
 
 ![WDX Relief 配置页](bundle-config.webp)
 
