@@ -19,7 +19,7 @@
    npm view dsh-wdx-relief dist-tags --json --registry=https://registry.npmjs.org/
    ```
 
-   包已存在（当前 `latest` 为 0.3.2）。首次发布才需要 404 检查；若包名被他人占用，
+   包已存在。首次发布才需要 404 检查；若包名被他人占用，
    把 `package.json` 的 `name` 改成 `@wdxtub/dsh-wdx-relief`，并同步替换本文命令。
 
 4. 工作区要干净（`git status`）。`npm version` 和发布脚本都依赖这一点。
@@ -91,27 +91,27 @@ git push --follow-tags
 预发布版本：
 
 ```bash
-npm version 0.5.0-rc.1
+npm version <version>-rc.1
 npm publish --tag next --access public --registry=https://registry.npmjs.org/
 ```
 
 验证稳定后再把 `latest` 指过去：
 
 ```bash
-npm dist-tag add dsh-wdx-relief@0.5.0-rc.1 latest --registry=https://registry.npmjs.org/
+npm dist-tag add <pkg>@<rc-version> latest --registry=https://registry.npmjs.org/
 ```
 
 ## 发布后验证
 
 ```bash
 npm view dsh-wdx-relief dist-tags --json --registry=https://registry.npmjs.org/
-npm view dsh-wdx-relief@0.4.0 version dist.tarball --registry=https://registry.npmjs.org/
+npm view <pkg>@<version> version dist.tarball --registry=https://registry.npmjs.org/
 ```
 
 必要时下载 tarball 检查 `package.json`：
 
 ```bash
-url=$(npm view dsh-wdx-relief@0.4.0 dist.tarball --registry=https://registry.npmjs.org/)
+url=$(npm view <pkg>@<version> dist.tarball --registry=https://registry.npmjs.org/)
 curl -sL "$url" -o /tmp/dsh-wdx-relief.tgz
 tar -xOf /tmp/dsh-wdx-relief.tgz package/package.json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s)))"
 ```
@@ -137,7 +137,7 @@ git commit -m "chore(release): vX.Y.Z"
 **方式一：插件页**
 
 1. 打开 DSH 侧栏 **插件**；
-2. **添加插件** → 输入 `dsh-wdx-relief`（或精确版本 `dsh-wdx-relief@0.4.0`）；
+2. **添加插件** → 输入 `dsh-wdx-relief`（或精确版本 `<pkg>@<version>`）；
 3. 安装源选 npm 官方源；
 4. 安装完成后点 **立即启用**。
 
@@ -157,7 +157,7 @@ plugin_manager: action=install_bundle, target=dsh-wdx-relief
 发布失败或发现严重问题时，npm 版本号不能复用：
 
 ```bash
-npm deprecate dsh-wdx-relief@0.4.0 "请在 0.4.1 修复后使用" --registry=https://registry.npmjs.org/
+npm deprecate <pkg>@<version> "请在 <fix-version> 修复后使用" --registry=https://registry.npmjs.org/
 ```
 
 发布满 72 小时后通常不能再 unpublish，只能发新版本并 deprecate 旧版本。

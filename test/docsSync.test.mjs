@@ -201,3 +201,22 @@ test('package.json files list covers the docs it ships', () => {
     assert.ok(pkg.files.includes(entry), `package.json files must include ${entry}`)
   }
 })
+
+// --- 6. runbook stays version-agnostic ------------------------------------
+
+test('RELEASING.md does not hardcode stale version examples', () => {
+  // Recurring failure mode: the runbook quoted concrete versions (0.3.2,
+  // 0.4.0, 0.5.0-rc.1) that went stale the moment a release shipped. The
+  // runbook must use placeholders instead. CHANGELOG is exempt (it is the
+  // version history by definition).
+  const releasing = read('../RELEASING.md')
+  const pkg = JSON.parse(read('../package.json'))
+  const current = pkg.version
+  // Any X.Y.Z that is not the current version is a stale example.
+  // 0.0.0-stage is the registry's own placeholder, not a version example.
+  const offenders = [...releasing.matchAll(/\b(\d+\.\d+\.\d+(?:-[\w.]+)?)\b/g)]
+    .map((m) => m[1])
+    .filter((v) => v !== current && v !== '0.0.0-stage')
+  assert.deepEqual(offenders, [],
+    `RELEASING.md hardcodes versions that are not the current ${current}: ${offenders.join(', ')}. Use <version> placeholders.`)
+})
