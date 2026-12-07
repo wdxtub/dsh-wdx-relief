@@ -41,8 +41,6 @@ HMR 生效。
 | `recapActivity` | `false` | 活动流水开关：读文件 / 跑命令 / 改代码，本地生成 |
 | `recapModel` | `''` | 摘要与进度的必选模型（`provider/model`）缺省值。设置页下拉选择存在本地 `recap-model.json` 并即时生效；这里留空时 Host 取模型目录第一个 |
 | `recapModelChain` | `''` | 失败后备选（可选）：设置页是下拉，存一条 `provider/model`；兼容手写多条（按顺序再试） |
-| `modelLock` | `true` | 项目模型锁总开关：锁定项目里拒绝模型切换，摘要/预测/旁问只用锁定模型 |
-| `modelLockTag` | `LOCAL` | 锁定项目在侧边栏、标题栏和模型菜单里显示的标签文字，例如 `LOCAL` / `PRIVATE` / `本地` |
 | `defaultTab` | `recaps` | 右侧栏面板默认 Tab：`recaps` / `btw` |
 | `verbosity` | `low` | `low` / `medium` / `high`（旧值 `model` 仍兼容） |
 | `actionable` | `true` | 便于行动：先结果/下一步、保留风险 |
@@ -114,7 +112,7 @@ bundle 层只声明入口和输入层的开关，其余字段由 schema 默认�
    - 每轮更新；新摘要与已显示的摘要词集合 Jaccard 相似度 ≥ 0.9 时沿用上一行的文字，但历史仍保留当轮一条；
    - 词预算 40，中文按字、英文按词。
    这些阈值不再作为配置暴露。
-4. 候选顺序：项目模型锁命中时只有锁定的那一条路由（`selectionLock`），不经过下面任何候选；未锁定时是 `recapModel`（设置里的「摘要与进度模型」）→ `recapModelChain`（可选的失败后备选）。没配 `recapModel` 时取模型目录里的第一个；**没有自动挑便宜模型这一步，也不追加当前默认模型**——两者都失败就退回本地摘要。只有目录完全读不出来（`listProviders`/`listModels` 不可用）时，才退到部署默认模型 `agentDefaultModel.currentSelection()` 保证摘要还能生成。裸模型 id 会先在默认 provider 下解析，再按 id 查各 provider 目录。每个候选调用前会按模型元数据取最低推理档（`lowestReasoningEffort`），输出预算放宽到 2048 token——推理模型的思考 token 与正文共用 `maxTokens`，预算太紧时思考会把正文挤成空；单次超时 12 秒、整条链 30 秒。同一候选遇到超时 / 传输中断 / 限流 / 5xx / 空响应会原地重试一次（鉴权、参数错误不重试，直接换候选）；凭证缺失、连续超时等仍会继续试下一个候选；全部失败时退回「要求 · 结果」的本地短拼接（进度退回本地动作摘要），并在响应里带 `degraded: true`。
+4. 候选顺序：`recapModel`（设置里的「摘要与进度模型」）→ `recapModelChain`（可选的失败后备选）。没配 `recapModel` 时取模型目录里的第一个；**没有自动挑便宜模型这一步，也不追加当前默认模型**——两者都失败就退回本地摘要。只有目录完全读不出来（`listProviders`/`listModels` 不可用）时，才退到部署默认模型 `agentDefaultModel.currentSelection()` 保证摘要还能生成。裸模型 id 会先在默认 provider 下解析，再按 id 查各 provider 目录。每个候选调用前会按模型元数据取最低推理档（`lowestReasoningEffort`），输出预算放宽到 2048 token——推理模型的思考 token 与正文共用 `maxTokens`，预算太紧时思考会把正文挤成空；单次超时 12 秒、整条链 30 秒。同一候选遇到超时 / 传输中断 / 限流 / 5xx / 空响应会原地重试一次（鉴权、参数错误不重试，直接换候选）；凭证缺失、连续超时等仍会继续试下一个候选；全部失败时退回「要求 · 结果」的本地短拼接（进度退回本地动作摘要），并在响应里带 `degraded: true`。
 5. 模型写了半句就停时（没有句末标点，且最后一个分句只剩 1-2 个字，例如
    `…表前缀已替换，待`），先在同一模型上重试一次；仍不完整就截到最后一个分句边界并补省略号。
    流式响应没有 `finish`、或 `finish` 为 `length`（尤其推理模型把 maxTokens 花在思考上、正文为空）
@@ -123,7 +121,7 @@ bundle 层只声明入口和输入层的开关，其余字段由 schema 默认�
    直接调用服务里的 `recapCaptured` 生成摘要；切走会话、关掉面板、
    整页刷新都不会漏。客户端同一刻也在请求时，按轮次内容缓存 + inFlight 合并成一次模型调用。
    子会话（`header.origin === 'subagent'`）跳过，不在会话列表里也不该占一份历史。
-7. 设置页的「摘要与进度模型」是一个**必选**下拉框（模型目录来自 `POST /api/wdx-relief/recap-models`，默认选中目录第一个，没有「自动」选项）；下面还有一个可选的「失败后备选」下拉。两个下拉都是**选完立即生效**：每次选择直接调 `action: 'set'` 写本地 `$DSH_HOME/wdx-relief/recap-model.json`，不走设置表单的保存按钮，也不受 Host 配置 schema 版本差异影响；响应里带回新的**实际使用顺序**（首选 / 备选 / 项目锁，来自同一条 `resolveModelCandidates` 解析，带来源标签）。`action: 'reset'` 清掉本地偏好，回到插件 Config 缺省值。锁定项目不经过这条链。
+7. 设置页的「摘要与进度模型」是一个**必选**下拉框（模型目录来自 `POST /api/wdx-relief/recap-models`，默认选中目录第一个，没有「自动」选项）；下面还有一个可选的「失败后备选」下拉。两个下拉都是**选完立即生效**：每次选择直接调 `action: 'set'` 写本地 `$DSH_HOME/wdx-relief/recap-model.json`，不走设置表单的保存按钮，也不受 Host 配置 schema 版本差异影响；响应里带回新的**实际使用顺序**（首选 / 备选，来自同一条 `resolveModelCandidates` 解析，带来源标签）。`action: 'reset'` 清掉本地偏好，回到插件 Config 缺省值。
 8. 摘要按轮次内容缓存；同一条 `(turn, user, assistant, question)` 只生成一次。
    真正生成的新摘要追加到 `$DSH_HOME/wdx-relief/recaps.json`（最多 300 条），
    右侧 WDX Relief 页面的「会话回顾」Tab 通过 `POST /api/wdx-relief/recaps` 读取；
@@ -147,7 +145,7 @@ bundle 层只声明入口和输入层的开关，其余字段由 schema 默认�
 
 - 输入框和 composer 使用同一套视觉：圆角卡片、底部模型位、右侧圆形发送/停止按钮。按 <kbd>⌘/Ctrl + Enter</kbd> 也可以发送。
 - 底部模型位来自会话级模型目录（`ctx.modelDirectories`）。默认跟随当前会话模型；选中别的模型只影响这次旁问，**不会改变主会话模型**。宽度不够时模型名收成数据图标，只保留图标和下拉箭头。
-- 客户端调用 `POST /api/wdx-relief/btw`（body: `sessionId` + `question`，可选 `provider` / `model`）。项目模型锁命中时，面板选的模型不生效，Host 一律用锁定模型；没锁时才用面板传来的模型，没传时用
+- 客户端调用 `POST /api/wdx-relief/btw`（body: `sessionId` + `question`，可选 `provider` / `model`）。有面板传来的模型时用它，没传时用
   `ctx.agents.get(sessionId).model.current()`，没有实时 agent 时退回默认模型。
 - 背景只取 `session.deriveMessages()` 的最近 6 条真人用户/助手文本，限制总长度。
 - **不写会话、不写命令生命周期、不 append 消息**：这次问答不会出现在 transcript，也不会进入下一次模型请求。
@@ -169,19 +167,6 @@ bundle 层只声明入口和输入层的开关，其余字段由 schema 默认�
 - 打开期间每 30 秒静默刷新一次（不闪骨架屏），也可以手动「刷新」；「清空」会先问一次，确认后删掉当前会话的全部摘要和进度记录。
 - 输入框上方那一行收起时只放状态、进度、摘要和后台任务，不含本轮要求；点「▾」在原位展开后，行内只剩状态和进度，回复原文、摘要全文、后台任务和动作放进下面的详情块完整显示，再点「▴」收起。点「›」跳进来时落到「全部」筛选、自动展开这一轮并滚到它，同时立刻重读历史、1.5 秒和 5 秒再各补一次——面板原先只在打开、轮次结束和每 30 秒重读，跳转只改筛选不重读，摘要又是 Host 异步生成的，所以刚写完的那一轮有时在面板里看不到。
 - 进度摘要和语义摘要共用同一个选定模型（加可选备选），模型失败时退回本地摘要；两者共用同一份历史，最多 300 条。
-
-## 项目模型锁
-
-- **创建**：输入框的模型菜单（`conversation.input.model.options`）根页多一行「锁定本项目模型」；点一下就把当前项目的模型锁成会话当前使用的模型。再点一下解除。
-- **存储**：`$DSH_HOME/wdx-relief/model-locks.json`，条目是 `{ path, provider, model, reasoningEffort?, tag }`。按目录前缀匹配（原始项目 `header.cwd` 和当前工作目录都算），命中多条时取最深的那条。
-- **强制**：
-  1. `agent/created`（新建 / 恢复 / fork）在首轮请求前把选择改成锁定模型；插件重载后对活着的 agent 补一次扫描。
-  2. `session/event` 里出现不一致的 `model/selection`，或 `working-directory/change` 切进锁定目录时，异步补回锁定模型（append 在发布边界内不能重入，所以排队到微任务）。
-  3. `ctx.sessionController.selectModel` 在锁定项目里直接抛 `session/model-locked`（结构上是 `RemoteError`，模型菜单会显示错误 toast）；同一个模型换推理强度仍然放行。
-  4. `llm/stream` 再加一道出网前守卫：`options.sessionId` 属于锁定项目、但路由不是锁定模型时，直接返回失败的 finish chunk（`MODEL_LOCKED`），一次网络请求都不发；覆盖标题生成这类不经过 `selectModel` 的辅助调用。
-- **摘要等辅助调用**：`recap` / `progress` / `prediction` / `btw` 都接受 `selectionLock(sessionId)`，命中锁时模型链只剩锁定的那条路由，失败退回本地文案，不回落到默认模型或 `recapModelChain`。
-- **标签**：侧边栏会话行（`sidebar.session.row.trailing`）、会话标题栏（`conversation.session.header.utilities`）和模型菜单都读同一份锁列表，显示 `modelLockTag`（默认 `LOCAL`）；锁列表从 `POST /api/wdx-relief/model-lock { action: 'locks' }` 拉一次，之后由锁定/解除动作刷新。
-- **关闭**：设置里关掉 `modelLock` 后不再强制、也不再拒绝切换，已有锁保留（重新打开即恢复生效）。
 
 ## 回复风格
 
@@ -319,4 +304,4 @@ DSH 桌面端默认启用 HMR（`@deepseek-ai/dsh-hmr`）：profile 重新组合
 
 因此产品发布后，用户更新插件不需要重启：安装/更新由 Plugin Manager 驱动，配置项保存由配置编辑器驱动，两者都会走到 HMR 的重新组合。
 
-本次新增的「摘要与进度模型」刻意不依赖 Host 配置 schema：选择直接调 `POST /api/wdx-relief/recap-models`（`action: 'set'`）写本地 `recap-model.json` 并即时生效；路由缺失时设置页会给出「重载插件并重试」，不用重启 DSH。项目模型锁仍是 Host 侧代码（守卫必须住在 Host），所以它随插件重载生效，而不是随页面刷新。
+本次新增的「摘要与进度模型」刻意不依赖 Host 配置 schema：选择直接调 `POST /api/wdx-relief/recap-models`（`action: 'set'`）写本地 `recap-model.json` 并即时生效；路由缺失时设置页会给出「重载插件并重试」，不用重启 DSH。

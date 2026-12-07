@@ -41,7 +41,6 @@ window.__ModuleLoader__.load({
     var RECAPS_PATH = '/api/wdx-relief/recaps'
     var PROGRESS_PATH = '/api/wdx-relief/progress'
     var BTW_PATH = '/api/wdx-relief/btw'
-    var MODEL_LOCK_PATH = '/api/wdx-relief/model-lock'
     var RECAP_MODELS_PATH = '/api/wdx-relief/recap-models'
     var TOOLREPAIR_LANGS = ['zh', 'en']
     var MAX_CUSTOM_CHARS = 2000
@@ -285,21 +284,6 @@ window.__ModuleLoader__.load({
       return h('style', { 'data-plugin-css': NS + scope }, CSS)
     }
 
-    /** 项目模型锁的小标签和模型菜单行；只在用到它的组件挂载时注入。 */
-    var MODEL_LOCK_CSS = [
-      '.wdxr-lockPill{display:inline-flex;align-items:center;height:16px;padding:0 5px;margin:0 2px;border-radius:999px;font-size:10px;font-weight:600;letter-spacing:.06em;line-height:16px;white-space:nowrap;color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-bg-skeleton);border:1px solid var(--dsw-alias-border-l2);vertical-align:middle;flex:none}',
-      '.wdxr-lockRow{display:flex;flex-direction:column;gap:2px;width:100%;padding:8px 12px;border:0;background:transparent;text-align:left;cursor:pointer;color:var(--dsw-alias-label-primary);font:inherit}',
-      '@media (hover:hover){.wdxr-lockRow:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
-      '.wdxr-lockRow:disabled{cursor:default;opacity:.6}',
-      '.wdxr-lockRowMain{display:flex;align-items:center;gap:6px;font-size:12px;line-height:18px;min-width:0}',
-      '.wdxr-lockRowMain>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.wdxr-lockRowHint{font-size:11px;line-height:16px;color:var(--dsw-alias-label-caption)}',
-    ].join('')
-
-    function modelLockStyles() {
-      return h('style', { key: 'wdx-model-lock-css', 'data-plugin-css': NS + ':model-lock' }, MODEL_LOCK_CSS)
-    }
-
     // -------------------------------------------------------------- locale
 
     var zh = {
@@ -366,29 +350,12 @@ window.__ModuleLoader__.load({
       'settings.recapModel.reloading': '正在重载插件…',
       'settings.recapModel.reloadFailed': '自动重载没成功（{code}）；保存任意设置项，或重启 DSH 一次。',
       'settings.recapModel.fallback': '以上都失败 → 本地摘要，不再换模型',
-      'settings.recapModel.lockNote': '锁定项目只用锁定模型，不受这里影响',
       'settings.recapModel.instant': '即时生效',
       'settings.recapModel.unavailable': '（不可用）',
       'settings.recapModel.source.preferred': '首选',
       'settings.recapModel.source.first': '目录第一个',
       'settings.recapModel.source.chain': '备选',
       'settings.recapModel.source.fallback': '默认兜底（目录不可用）',
-      'settings.recapModel.source.lock': '项目锁',
-      'settings.group.modelLock': '项目模型锁',
-      'settings.modelLock.title': '项目模型锁',
-      'settings.modelLock.description': '锁定的项目里只用锁定的模型：模型菜单里的切换会被拒绝，摘要、进度、预测、旁问也只用它',
-      'settings.modelLockTag.title': '锁标签文字',
-      'settings.modelLockTag.description': '侧边栏、标题栏和模型菜单里显示的标签，例如 LOCAL / PRIVATE / 本地',
-      'settings.modelLockTag.placeholder': 'LOCAL',
-      'settings.modelLock.hint': '在输入框的模型菜单里锁定当前项目；锁定后侧边栏、标题和菜单都会带标签。',
-      'lock.hint': '本项目已锁定模型，切换会被拒绝：{model}',
-      'lock.routeMissing': '模型锁路由还没加载；到设置页点「重载插件并重试」，不用重启 DSH',
-      'lock.menuTag': '锁',
-      'lock.menuLock': '锁定本项目模型',
-      'lock.menuLocked': '已锁定 · {name}',
-      'lock.menuLockHint': '锁定后不能切换模型；摘要、进度、预测、旁问也只用这一个模型',
-      'lock.menuLockedHint': '点一下解除；锁定期间不能切换模型，摘要、进度、预测、旁问也只用它',
-      'lock.noProject': '这个会话没有项目目录，无法锁定',
       'settings.btwHint': '提示：右侧 WDX Relief 面板的「旁问」Tab 可以直接问当前模型，底部可以选旁问模型；问答不会进入主上下文。',
       'settings.summary': '预测下一句，输入框上给一行实时进度；右侧面板按轮次看摘要、进度和待跟进，并可旁问且不污染上下文。',
       'reply.group.toolRepair': '工具调用守卫',
@@ -615,30 +582,13 @@ window.__ModuleLoader__.load({
       'settings.recapModel.reloading': 'Reloading plugin…',
       'settings.recapModel.reloadFailed': 'Reload did not apply ({code}); save any setting, or restart DSH once.',
       'settings.recapModel.fallback': 'All of the above fail → local summary, no model switch',
-      'settings.recapModel.lockNote': 'A locked project uses only its locked model; this chain does not apply',
       'settings.recapModel.instant': 'Applies immediately',
       'settings.recapModel.unavailable': ' (unavailable)',
       'settings.recapModel.source.preferred': 'preferred',
       'settings.recapModel.source.first': 'first in catalog',
       'settings.recapModel.source.chain': 'fallback',
       'settings.recapModel.source.fallback': 'default fallback (empty catalog)',
-      'settings.recapModel.source.lock': 'project lock',
       'settings.btwHint': 'Tip: the Aside tab in the WDX Relief panel asks the current model; pick a model at the bottom. The exchange never enters the model context.',
-      'settings.group.modelLock': 'Project model lock',
-      'settings.modelLock.title': 'Project model lock',
-      'settings.modelLock.description': 'Locked projects keep their model: switching is refused, and summaries, progress, prediction and aside questions use it too',
-      'settings.modelLockTag.title': 'Lock tag text',
-      'settings.modelLockTag.description': 'Tag shown in the sidebar, header and model menu, e.g. LOCAL / PRIVATE / OFFLINE',
-      'settings.modelLockTag.placeholder': 'LOCAL',
-      'settings.modelLock.hint': 'Lock the current project from the composer model menu; the sidebar, header and menu then show the tag.',
-      'lock.hint': 'This project is locked to a model; switching is refused: {model}',
-      'lock.routeMissing': 'The model-lock route is not loaded yet; use "Reload plugin and retry" in settings — no DSH restart needed',
-      'lock.menuTag': 'LOCK',
-      'lock.menuLock': 'Lock this project to its model',
-      'lock.menuLocked': 'Locked · {name}',
-      'lock.menuLockHint': 'Once locked, model switching is refused; summaries, progress, prediction and aside questions use this model only',
-      'lock.menuLockedHint': 'Click to unlock; while locked, model switching is refused and everything uses this model',
-      'lock.noProject': 'This session has no project directory to lock',
       'settings.summary': 'Predict the next message, keep a live progress line above the composer, and use the right panel for per-turn summaries, progress and follow-ups, and side questions that stay out of context.',
       'reply.group.toolRepair': 'Tool-call guard',
       'settings.toolRepair.title': 'Tool-call leak guard',
@@ -4374,8 +4324,6 @@ window.__ModuleLoader__.load({
             return value === '' ? { kind: 'clear' } : { kind: 'set', value: value }
           },
         },
-        { field: 'modelLock', format: booleanText, parse: parseBoolean },
-        textField('modelLockTag'),
         { field: 'toolRepair', format: booleanText, parse: parseBoolean },
         { field: 'toolRepairJson', format: booleanText, parse: parseBoolean },
         choiceField('toolRepairLang', TOOLREPAIR_LANGS, 'zh'),
@@ -4628,8 +4576,6 @@ window.__ModuleLoader__.load({
       var pendingTurns = state.pendingTurns || emptyField
       var recapActivity = state.recapActivity || emptyField
       var recapJobs = state.recapJobs || emptyField
-      var modelLock = state.modelLock || emptyField
-      var modelLockTag = state.modelLockTag || emptyField
       var defaultTab = state.defaultTab || emptyField
       var verbosity = state.verbosity || emptyField
       var actionable = state.actionable || emptyField
@@ -4749,7 +4695,6 @@ window.__ModuleLoader__.load({
           first: tr(t, 'settings.recapModel.source.first', '目录第一个'),
           chain: tr(t, 'settings.recapModel.source.chain', '备选'),
           fallback: tr(t, 'settings.recapModel.source.fallback', '默认兜底（目录不可用）'),
-          lock: tr(t, 'settings.recapModel.source.lock', '项目锁'),
         }
         return labels[source] || source
       }
@@ -4869,7 +4814,6 @@ window.__ModuleLoader__.load({
               ? h('span', { key: 'empty', style: { display: 'block' } }, tr(t, 'settings.recapModel.empty', '暂无可用模型'))
               : h('ol', { key: 'plan', style: { display: 'flex', flexDirection: 'column', gap: '2px', margin: '4px 0', padding: 0, listStyle: 'none' } }, recapPlanRows),
         h('span', { key: 'fallback', style: { display: 'block' } }, tr(t, 'settings.recapModel.fallback', '以上都失败 → 本地摘要，不再换模型')),
-        h('span', { key: 'lockNote', style: { display: 'block', color: 'var(--dsw-alias-label-caption)' } }, tr(t, 'settings.recapModel.lockNote', '锁定项目只用锁定模型，不受这里影响')),
       ])
 
       var formLabels = {
@@ -4923,31 +4867,6 @@ window.__ModuleLoader__.load({
               className: 'wdxs-desc',
               style: { paddingBottom: '16px' },
             }, tr(t, 'settings.btwHint', '提示：右侧 WDX Relief 面板的「旁问」Tab 可以直接问当前模型，底部可以选旁问模型；问答不会进入主上下文。')),
-          ]),
-          h('div', { key: 'modelLock', className: 'wdxs-group' }, [
-            h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.group.modelLock', '项目模型锁')),
-            h(ToggleField, {
-              key: 'modelLock',
-              t: t,
-              title: tr(t, 'settings.modelLock.title', '项目模型锁'),
-              description: tr(t, 'settings.modelLock.description', ''),
-              field: modelLock,
-              disabled: disabled,
-              onChange: function (next) { edit('modelLock', String(next)) },
-              onReset: function () { reset('modelLock') },
-            }),
-            h(TextField, {
-              key: 'modelLockTag',
-              t: t,
-              title: tr(t, 'settings.modelLockTag.title', '锁标签文字'),
-              description: tr(t, 'settings.modelLockTag.description', ''),
-              placeholder: tr(t, 'settings.modelLockTag.placeholder', 'LOCAL'),
-              field: modelLockTag,
-              disabled: disabled,
-              onChange: function (next) { edit('modelLockTag', next) },
-              onReset: function () { reset('modelLockTag') },
-            }),
-            h('div', { key: 'hint', className: 'wdxs-desc', style: { paddingBottom: '16px' } }, tr(t, 'settings.modelLock.hint', '在输入框的模型菜单里锁定当前项目；锁定后侧边栏、标题和菜单都会带标签。')),
           ]),
           h('div', { key: 'turnLine', className: 'wdxs-group' }, [
             h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.turnLine', '输入框上的一行')),
@@ -5215,317 +5134,6 @@ window.__ModuleLoader__.load({
 
       var boundT = typeof ctx.locale.bind === 'function' ? ctx.locale.bind(NS) : function (key) { return key }
 
-      // ------------------------------------------------------ model lock
-
-      var modelLockClient = createModelLockClient()
-
-      /** 会话列表快照：byId[sessionId].cwd 就是项目目录（Host 侧列表自带）。 */
-      function sessionListSnapshot() {
-        try {
-          var store = ctx.sessions && ctx.sessions.list
-          if (!store) return null
-          var snapshot = typeof store.getSnapshot === 'function' ? store.getSnapshot() : store.value
-          return snapshot && snapshot.byId ? snapshot : null
-        } catch (error) {
-          return null
-        }
-      }
-
-      function sessionCwdOf(sessionId) {
-        if (typeof sessionId !== 'string' || sessionId === '') return ''
-        var snapshot = sessionListSnapshot()
-        var row = snapshot && snapshot.byId ? snapshot.byId[sessionId] : null
-        return row && typeof row.cwd === 'string' ? row.cwd : ''
-      }
-
-      /** 锁列表或会话列表变化时重渲染；两边的 store 都支持 subscribe/getSnapshot。 */
-      function useLockRevision() {
-        var state = useState(0)
-        var bump = state[1]
-        useEffect(function () {
-          function notify() { bump(function (value) { return value + 1 }) }
-          var disposeLock = modelLockClient.subscribe(notify)
-          var disposeSessions = null
-          try {
-            var sessionsStore = ctx.sessions && ctx.sessions.list
-            if (sessionsStore && typeof sessionsStore.subscribe === 'function') disposeSessions = sessionsStore.subscribe(notify)
-          } catch (error) {
-            disposeSessions = null
-          }
-          return function () {
-            disposeLock()
-            if (typeof disposeSessions === 'function') disposeSessions()
-          }
-        }, [])
-      }
-
-      /** 当前会话命中的锁；没有项目目录或没锁都返回 null。 */
-      function useSessionLock(sessionId) {
-        useLockRevision()
-        var cwd = sessionCwdOf(sessionId)
-        return { cwd: cwd, lock: cwd === '' ? null : modelLockClient.lockForPath(cwd) }
-      }
-
-      function modelStateOf(sessionId) {
-        try {
-          var directories = ctx.modelDirectories
-          var directory = directories && typeof directories.directoryFor === 'function' ? directories.directoryFor(sessionId) : null
-          var store = directory && directory.store ? directory.store.getSnapshot() : null
-          return store || null
-        } catch (error) {
-          return null
-        }
-      }
-
-      /** 项目模型锁的标签：侧边栏会话行和会话标题后都用它。 */
-      function LockPill(props) {
-        var t = props.t
-        var hint = trf(t, 'lock.hint', { model: props.model }, '本项目已锁定模型，切换会被拒绝：' + props.model)
-        return h('span', {
-          className: 'wdxr-lockPill',
-          title: hint,
-          'data-wdx-lock-tag': props.tag,
-        }, props.tag)
-      }
-
-      function SessionLockTag(props) {
-        var t = props && props.t
-        var info = useSessionLock(props && props.sessionId)
-        if (info.lock === null) return null
-        return h(React.Fragment, null,
-          modelLockStyles(),
-          h(LockPill, {
-            key: 'pill',
-            t: t,
-            tag: typeof info.lock.tag === 'string' && info.lock.tag !== '' ? info.lock.tag : 'LOCAL',
-            model: info.lock.provider + '/' + info.lock.model,
-          }))
-      }
-
-      function HeaderLockTag(props) {
-        var t = props && props.t
-        var sessionId = props && typeof props.sessionId === 'string' && props.sessionId !== ''
-          ? props.sessionId
-          : (props && typeof props.lineageSessionId === 'string' ? props.lineageSessionId : '')
-        var info = useSessionLock(sessionId)
-        var lockRoute = info.lock === null ? '' : info.lock.provider + '/' + info.lock.model
-        // 打开锁定项目的会话时让 Host 对齐一次：新建/切换工作区会复用已经
-        // 活着的空白会话，那条路径没有 agent/created，模型可能还停在旧默认。
-        useEffect(function () {
-          if (sessionId === '' || lockRoute === '') return
-          modelLockClient.enforce(sessionId)
-        }, [sessionId, lockRoute])
-        if (info.lock === null) return null
-        return h(React.Fragment, null,
-          modelLockStyles(),
-          h(LockPill, {
-            key: 'pill',
-            t: t,
-            tag: typeof info.lock.tag === 'string' && info.lock.tag !== '' ? info.lock.tag : 'LOCAL',
-            model: info.lock.provider + '/' + info.lock.model,
-          }))
-      }
-
-      /**
-       * 模型菜单根页里的「项目模型锁」开关：锁到当前会话模型 / 解除。
-       * 锁定后 Host 会拒绝一切 session.selectModel 的切换，摘要、预测、旁问
-       * 也改用锁定的模型。
-       */
-      function ModelLockMenuItem(props) {
-        var t = props && props.t
-        var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
-        var locked = props && props.locked === true
-        var info = useSessionLock(sessionId)
-        var busyState = useState(false)
-        var busy = busyState[0]
-        var setBusy = busyState[1]
-
-        // 菜单打开时顺手刷新一次锁列表，别的窗口/页面改过锁也能马上对齐。
-        useEffect(function () { modelLockClient.refresh() }, [])
-
-        var lock = info.lock
-        var tag = lock && typeof lock.tag === 'string' && lock.tag !== '' ? lock.tag : 'LOCAL'
-        var modelName = ''
-        if (lock) {
-          var menuState = modelStateOf(sessionId)
-          modelName = modelNameOf(menuState, { provider: lock.provider, model: lock.model }) || lock.model
-        }
-
-        function toggle() {
-          if (sessionId === '' || busy || locked) return
-          setBusy(true)
-          var action = lock ? 'unlock' : 'lock'
-          modelLockClient.change(sessionId, action).then(function () {
-            setBusy(false)
-          }).catch(function (error) {
-            setBusy(false)
-            var message = error && error.code === 'route-missing'
-              ? tr(t, 'lock.routeMissing', '模型锁路由还没加载；到设置页点「重载插件并重试」，不用重启 DSH。')
-              : String((error && error.message) || error)
-            if (typeof props.reportFailure === 'function') props.reportFailure(message)
-          })
-        }
-
-        if (sessionId === '') return null
-        if (info.cwd === '') {
-          return h(React.Fragment, null,
-            modelLockStyles(),
-            h('div', { className: 'wdxr-lockRow', style: { cursor: 'default' } }, [
-              h('span', { key: 'main', className: 'wdxr-lockRowMain' }, tr(t, 'lock.noProject', '这个会话没有项目目录，无法锁定')),
-            ]))
-        }
-
-        return h(React.Fragment, null,
-          modelLockStyles(),
-          h('button', {
-            key: 'lock',
-            type: 'button',
-            role: 'switch',
-            'aria-checked': lock !== null,
-            disabled: locked || busy,
-            className: 'wdxr-lockRow',
-            onClick: toggle,
-          }, [
-            h('span', { key: 'main', className: 'wdxr-lockRowMain' }, [
-              h('span', { key: 'tag', className: 'wdxr-lockPill' }, lock ? tag : tr(t, 'lock.menuTag', 'LOCK')),
-              h('span', { key: 'title' }, lock
-                ? trf(t, 'lock.menuLocked', { name: modelName, tag: tag }, '已锁定 · ' + modelName)
-                : tr(t, 'lock.menuLock', '锁定本项目模型')),
-            ]),
-            h('span', { key: 'hint', className: 'wdxr-lockRowHint' }, lock
-              ? tr(t, 'lock.menuLockedHint', '点一下解除；锁定期间不能切换模型，摘要、预测、旁问也只用它')
-              : tr(t, 'lock.menuLockHint', '锁定后不能切换模型，摘要、预测、旁问也只用这一个模型')),
-          ]))
-      }
-
-      function createModelLockClient() {
-        var snapshot = { loaded: false, locks: [] }
-        var listeners = new Set()
-
-        function normalizeLockPath(value) {
-          if (typeof value !== 'string') return ''
-          var text = value.trim().replace(/\\/g, '/')
-          while (text.length > 1 && text.endsWith('/')) text = text.slice(0, -1)
-          return text
-        }
-
-        function covers(child, parent) {
-          var target = normalizeLockPath(child)
-          var root = normalizeLockPath(parent)
-          if (target === '' || root === '') return false
-          if (target === root) return true
-          return target.startsWith(root + '/')
-        }
-
-        function lockForPath(cwd) {
-          var target = normalizeLockPath(cwd)
-          if (target === '') return null
-          var best = null
-          for (var index = 0; index < snapshot.locks.length; index += 1) {
-            var entry = snapshot.locks[index]
-            if (!covers(target, entry.path)) continue
-            if (best === null || entry.path.length > best.path.length) best = entry
-          }
-          return best
-        }
-
-        function notify() {
-          listeners.forEach(function (listener) {
-            try {
-              listener()
-            } catch (error) {
-              // 单个订阅者报错不影响其他组件刷新。
-            }
-          })
-        }
-
-        function adopt(locks) {
-          var next = []
-          if (Array.isArray(locks)) {
-            for (var index = 0; index < locks.length; index += 1) {
-              var item = locks[index]
-              if (!item || typeof item.path !== 'string' || typeof item.provider !== 'string' || typeof item.model !== 'string') continue
-              var projectPath = normalizeLockPath(item.path)
-              if (projectPath === '') continue
-              next.push({
-                path: projectPath,
-                provider: item.provider,
-                model: item.model,
-                tag: typeof item.tag === 'string' && item.tag.trim() !== '' ? item.tag.trim() : 'LOCAL',
-              })
-            }
-          }
-          snapshot = { loaded: true, locks: next }
-          notify()
-        }
-
-        function request(payload) {
-          if (typeof fetch !== 'function') return Promise.reject(new Error('fetch is unavailable'))
-          return fetch(MODEL_LOCK_PATH, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          }).then(readRouteJson)
-        }
-
-        function refresh() {
-          return request({ action: 'locks' }).then(function (body) {
-            if (body && body.ok === true && body.data && Array.isArray(body.data.locks)) adopt(body.data.locks)
-            else adopt([])
-          }).catch(function () {
-            adopt([])
-          })
-        }
-
-        function change(sessionId, action) {
-          return request({ action: action, sessionId: sessionId }).then(function (body) {
-            if (!body || body.ok !== true) {
-              var failure = body && body.error ? body.error : {}
-              var message = typeof failure.message === 'string' && failure.message !== '' ? failure.message : 'model lock failed'
-              throw new Error(message)
-            }
-            return refresh().then(function () { return body.data || null })
-          })
-        }
-
-        /**
-         * 让 Host 把这个会话重新对齐到项目锁。复用活着的空白会话不会走
-         * agent/created，模型可能还停在上一个项目改过的全局默认上；这里
-         * 主动补一次，返回对齐后的 state（没锁或没变就不写事件）。
-         */
-        function enforce(sessionId) {
-          if (typeof sessionId !== 'string' || sessionId === '') return Promise.resolve(null)
-          return request({ action: 'enforce', sessionId: sessionId }).then(function (body) {
-            if (!body || body.ok !== true) return null
-            return body.data || null
-          }).catch(function () {
-            return null
-          })
-        }
-
-        refresh()
-        try {
-          if (typeof ctx.effect === 'function' && typeof ctx.on === 'function') {
-            ctx.effect(function () { return ctx.on('connection/reset', function () { refresh() }) }, 'wdx-relief: model lock refresh')
-          }
-        } catch (error) {
-          // 老版本客户端没有这个事件，锁列表下次打开菜单时会刷新。
-        }
-        return {
-          subscribe: function (listener) {
-            listeners.add(listener)
-            return function () { listeners.delete(listener) }
-          },
-          getSnapshot: function () { return snapshot },
-          refresh: refresh,
-          change: change,
-          enforce: enforce,
-          lockForPath: lockForPath,
-        }
-      }
-
-
       /** 打开右侧 WDX Relief 面板；params 可选，用来落到指定筛选。 */
       function openReliefTab(params) {
         try {
@@ -5698,44 +5306,6 @@ window.__ModuleLoader__.load({
       }
 
       registerTurnLine('conversation.input.dock', 'wdx-turn-line-above')
-
-      // 项目模型锁：侧边栏每个会话行、标题栏、模型菜单根页各一处。
-      // 锁本身由 Host 强约束，这里只负责显示和开关，避免 UI 和实际路由不一致。
-      ctx.slots.inject('sidebar.session.row.trailing', function () {
-        return ctx.slots.register({
-          name: 'sidebar.session.row.trailing',
-          id: 'wdx-model-lock',
-          order: 60,
-          locale: NS,
-        }, SessionLockTag)
-      })
-
-      ctx.slots.inject('conversation.session.header.utilities', function () {
-        return ctx.slots.register({
-          name: 'conversation.session.header.utilities',
-          id: 'wdx-model-lock',
-          order: 4,
-          locale: NS,
-          inject: function (sessionId) {
-            return { sessionId: typeof sessionId === 'string' ? sessionId : '' }
-          },
-        }, HeaderLockTag)
-      })
-
-      ctx.slots.inject('conversation.input.model.options', function () {
-        return ctx.slots.register({
-          name: 'conversation.input.model.options',
-          id: 'wdx-model-lock',
-          order: 40,
-          locale: NS,
-          inject: function (scope) {
-            var sessionId = typeof scope === 'string'
-              ? scope
-              : (scope && typeof scope.sessionId === 'string' ? scope.sessionId : '')
-            return { sessionId: sessionId }
-          },
-        }, ModelLockMenuItem)
-      })
 
       ctx.slots.inject('plugins.bundle.config', function () {
         return ctx.slots.register({

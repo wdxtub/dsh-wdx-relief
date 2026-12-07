@@ -688,9 +688,6 @@ test('client bundle registers the composer ghost prediction and settings page', 
     'sidebar.right.pane.tab',
     'conversation.input.overlay',
     'conversation.input.dock',
-    'sidebar.session.row.trailing',
-    'conversation.session.header.utilities',
-    'conversation.input.model.options',
     'plugins.bundle.config',
   ])
   assert.equal(tabTypes.length, 1)
@@ -742,9 +739,9 @@ test('client bundle registers the composer ghost prediction and settings page', 
 
   assert.equal(typeof client.BtwSection, 'function')
 
-  // 设置页必须能读写新增的摘要模型 / 项目锁字段，否则改了下拉也保存不了。
+  // 设置页必须能读写摘要模型字段，否则改了下拉也保存不了。
   const fields = modelFields[0] ?? []
-  for (const field of ['recapModel', 'recapModelChain', 'modelLock', 'modelLockTag']) {
+  for (const field of ['recapModel', 'recapModelChain']) {
     assert.ok(fields.includes(field), field)
   }
 
@@ -2620,9 +2617,9 @@ test('route JSON reader turns 404 and plain text into actionable errors', async 
   )
   const parsed = await client.readRouteJson({
     status: 200,
-    text: async () => JSON.stringify({ ok: true, data: { locks: [] } }),
+    text: async () => JSON.stringify({ ok: true, data: { items: [] } }),
   })
   // VM 里解析出来的对象原型不同，逐字段断言。
   assert.equal(parsed.ok, true)
-  assert.equal(parsed.data.locks.length, 0)
+  assert.equal(parsed.data.items.length, 0)
 })

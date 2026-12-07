@@ -17,5 +17,3 @@
         pendingTurns: 3
         defaultTab: recaps
         recapModel: ''
-        modelLock: true
-        modelLockTag: LOCAL

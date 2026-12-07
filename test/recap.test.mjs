@@ -870,65 +870,8 @@ test('summarizeProgress keeps the cumulative window while pointing at the new in
   assert.match(calls[0].messages[0].content[0].text, /时间窗：第 1–20 分钟（本条新增第 11–20 分钟）/)
 })
 
-test('a project model lock is the only candidate the summary chain may use', async () => {
-  const calls = []
-  const llm = { stream: (options) => { calls.push(options); return fakeStream('锁定的本地摘要') } }
-  const lock = { provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m' }
 
-  const candidates = await resolveModelCandidates({
-    llm,
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    chain: 'external/cheap-model',
-    lock,
-  })
-  assert.deepEqual(candidates, [lock])
 
-  const generated = await generateSummary({
-    llm,
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    recap: { user: '整理笔记', assistant: '记好了' },
-    chain: 'external/cheap-model',
-    lock,
-    maxWords: 40,
-  })
-  assert.equal(generated.provider, 'magpie-responses')
-  assert.equal(generated.model, 'n1-strata/gyro-gyro-m')
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].provider, lock.provider)
-})
-
-test('a failing locked model degrades locally instead of falling back outside', async () => {
-  const calls = []
-  const generated = await generateSummary({
-    llm: { stream: (options) => { calls.push(options); return failingStream() } },
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    recap: { user: '整理笔记', assistant: '记好了' },
-    chain: 'external/cheap-model',
-    lock: { provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m' },
-    maxWords: 40,
-  })
-  assert.equal(generated, null)
-  // 只试过锁定的那一个模型；外部模型一次都没碰。
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].provider, 'magpie-responses')
-})
-
-test('the recap service asks the lock resolver per session', async () => {
-  const calls = []
-  const service = createRecapService({
-    config: config(),
-    sessions: { get: () => ({ seq: 2, deriveMessages: () => [message('user', '整理 Ada 笔记'), message('assistant', '记好了')] }) },
-    llm: () => ({ stream: (options) => { calls.push(options); return fakeStream('本地摘要') } }),
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    selectionLock: (sessionId) => (sessionId === 's1'
-      ? { provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m' }
-      : null),
-  })
-  const result = await service.recap('s1', undefined, 1)
-  assert.equal(result.model, 'magpie-responses/n1-strata/gyro-gyro-m')
-  assert.equal(calls[0].provider, 'magpie-responses')
-  assert.equal(calls[0].model, 'n1-strata/gyro-gyro-m')
-})
 
 test('an explicit recap model replaces the automatic default fallback', async () => {
   const plan = await resolveModelCandidates({
@@ -953,15 +896,6 @@ test('an explicit recap model keeps explicitly configured fallbacks', async () =
   ])
 })
 
-test('a project lock still overrides the preferred recap model', async () => {
-  const plan = await resolveModelCandidates({
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    preferred: 'magpie/glm-5.3-flash',
-    lock: { provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m' },
-    withSources: true,
-  })
-  assert.deepEqual(plan, [{ provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m', source: 'lock' }])
-})
 
 test('an empty preferred model falls back to the first catalog entry only', async () => {
   const plan = await resolveModelCandidates({
@@ -1015,17 +949,3 @@ test('the recap service takes the live model choice over the config default', as
   assert.equal(calls[0].model, 'n1-strata/gyro-gyro-m')
 })
 
-test('a project lock still wins over the live model choice', async () => {
-  const calls = []
-  const service = createRecapService({
-    config: config(),
-    sessions: { get: () => ({ seq: 5, deriveMessages: () => [message('user', '整理笔记'), message('assistant', '记好了')] }) },
-    llm: () => ({ stream: (options) => { calls.push(options); return fakeStream('锁定的本地摘要') } }),
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    selectionLock: () => ({ provider: 'magpie-responses', model: 'n1-strata/inkling-2' }),
-    modelSettings: () => ({ preferred: 'magpie/glm-5.3-flash', chain: '' }),
-  })
-  const result = await service.recap('s1', undefined, 1)
-  assert.equal(result.model, 'magpie-responses/n1-strata/inkling-2')
-  assert.equal(calls[0].provider, 'magpie-responses')
-})

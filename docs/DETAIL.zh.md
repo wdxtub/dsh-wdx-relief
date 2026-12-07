@@ -46,20 +46,6 @@ WDX Relief 降低 DeepSeek Harness 的日常使用摩擦。九个功能，全部
 
 同一分组还有一类恢复：工具调用的参数不是合法 JSON（长参数被截断、或参数里混进思考标记）时，Host 会把它报成 `MALFORMED_RESPONSE` 并让整轮失败。守卫在这条 `agent/request-error` 接缝上接管这一步：往会话追加一条纠正（不要假设调用已生效、按小块重发），再让 Host 重试；默认最多两次，第二次换上更短更硬的提示。关掉「参数 JSON 损坏自动重发」后这类失败仍按 Host 默认行为报错。
 
-### 项目模型锁
-
-在输入框的模型菜单里点一下「锁定本项目模型」，把当前项目目录（会话的原始 `cwd`）绑定到会话当前使用的模型。锁定之后：
-
-- 主会话的模型切换由 Host 直接拒绝（`session.selectModel` 返回 `session/model-locked`），新建、恢复、fork 的会话在首轮请求前会被改回锁定模型；插件重载后还会对活着的会话补一次纠正。
-- 「新对话」/切换工作区会复用工作区里已经活着的空白会话，这条路径不触发 `agent/created`；Host 在 `create` 返回前补一次纠正，客户端打开锁定会话的标题栏时再要一次 `enforce`，所以复用的空白会话也会立刻显示并使用锁定模型。`turn/start` 是首轮请求前最后的兜底。
-- `llm/stream` 还有一道出网前守卫：锁定项目的请求如果路由不是锁定模型，直接返回失败流（`MODEL_LOCKED`），连标题生成这类不经过 `selectModel` 的辅助调用也被盖住。
-- 语义摘要、进度摘要、输入预测、旁问只使用锁定的那条模型路由；锁定模型失败时退回本地文案，**不会**回落到默认模型或便宜模型链。
-- 侧边栏每个会话行、会话标题栏的 utilities 和模型菜单根页都会带一个标签（默认 `LOCAL`，设置里的 `modelLockTag` 可改成 `PRIVATE` / `本地` 等）。
-- 锁按目录前缀匹配（会话原始项目目录和当前工作目录都算），最深的一条锁生效；存在本地 `$DSH_HOME/wdx-relief/model-locks.json`。
-- 设置里的「项目模型锁」总开关关掉后不再强制、也不再拒绝切换，锁本身保留。
-
-接口：`POST /api/wdx-relief/model-lock`，body `{ action: 'locks' | 'state' | 'lock' | 'unlock' | 'enforce', sessionId?, provider?, model? }`；`lock` 默认锁到会话当前模型，`enforce` 只把会话对齐到已有的锁（不写新锁）。客户端不缓存锁与模型的对应关系之外的东西，锁列表变化会刷新侧边栏标签和菜单。
-
 ## 安装
 
 在 DSH 侧边栏 **插件 → 添加插件** 输入 `dsh-wdx-relief`，然后启用。从源码安装：`dsh plugin --profile <name> add ./dsh-wdx-relief`。
@@ -70,5 +56,4 @@ WDX Relief 降低 DeepSeek Harness 的日常使用摩擦。九个功能，全部
 - 需要配置默认模型。预测、语义摘要、进度摘要、旁问会调用模型；活动流水和「待跟进」标记不调用。进度记录按设置的间隔（默认 10 分钟）一条，和摘要共用 `$DSH_HOME/wdx-relief/recaps.json`。工具调用守卫平时零开销，触发时最多多一次模型步（受纠正次数上限约束）。
 - 回复风格是 prompt 软约束，不是硬性长度截断。
 - 摘要存放在本地 `$DSH_HOME/wdx-relief/recaps.json`（最多 300 条）；在面板里点「清空」会同时丢掉当轮缓存，直接删除该文件也能清空历史。
-- 项目模型锁存在本地 `$DSH_HOME/wdx-relief/model-locks.json`；锁按绝对路径前缀匹配，删掉对应条目或文件即可解除。锁定项目的模型切换会被 Host 拒绝，摘要/预测/旁问也只走锁定模型。
 - 旁问回答只存在面板内存里；关闭面板或切换会话即清空。

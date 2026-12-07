@@ -345,30 +345,3 @@ test('prediction service uses the lowest reasoning effort and caches the route l
   assert.equal(seen[1].reasoningEffort, 'minimal')
 })
 
-test('prediction prefers the project model lock over the default model', async () => {
-  const calls = []
-  const sessions = new Map()
-  sessions.set('s1', fakeSession([message('user', '整理 Ada 笔记'), message('assistant', '好')], 3))
-  const service = createPredictionService({
-    config: { enabled: { get: () => true } },
-    sessions,
-    llm: {
-      stream(options) {
-        calls.push(options)
-        return (async function* () {
-          yield { type: 'text-delta', text: '把这份笔记归档' }
-          yield { type: 'finish', reason: { kind: 'stop' } }
-        })()
-      },
-    },
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    selectionLock: (sessionId) => (sessionId === 's1'
-      ? { provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m' }
-      : null),
-  })
-  const result = await service.predict('s1')
-  assert.equal(result.suggestion, '把这份笔记归档')
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].provider, 'magpie-responses')
-  assert.equal(calls[0].model, 'n1-strata/gyro-gyro-m')
-})

@@ -259,10 +259,9 @@ export function sameMessage(a, b) {
  * @param {object} options.sessions - ctx.sessions
  * @param {object|undefined} options.llm - ctx.llm
  * @param {() => object|null} options.defaultSelection - 读取默认模型
- * @param {(sessionId: string) => object|null} [options.selectionLock] - 项目模型锁；锁定后只用它
  * @param {(message: string, error?: unknown) => void} [options.log]
  */
-export function createPredictionService({ config, sessions, llm, defaultSelection, selectionLock = () => null, log = () => {} }) {
+export function createPredictionService({ config, sessions, llm, defaultSelection, log = () => {} }) {
   /** sessionId -> { seq, suggestion } */
   const cache = new Map()
   /** `${sessionId}:${seq}` -> Promise */
@@ -295,16 +294,8 @@ export function createPredictionService({ config, sessions, llm, defaultSelectio
     }
   }
 
-  /** 锁定项目优先用锁定的模型；没锁才退回默认模型。 */
-  function readSelection(sessionId) {
-    try {
-      const locked = selectionLock(sessionId)
-      if (locked && typeof locked.provider === 'string' && typeof locked.model === 'string') {
-        return { provider: locked.provider, model: locked.model }
-      }
-    } catch {
-      /* 锁查询失败按未锁定处理 */
-    }
+  /** 预测用的模型：部署的默认模型。 */
+  function readSelection() {
     const selection = defaultSelection?.()
     if (!selection || typeof selection.provider !== 'string' || typeof selection.model !== 'string') return null
     return selection
@@ -403,7 +394,7 @@ export function createPredictionService({ config, sessions, llm, defaultSelectio
           return { suggestion: null }
         }
 
-        const selection = readSelection(sessionId)
+        const selection = readSelection()
         if (selection === null) {
           const error = new Error('no default model is configured')
           error.code = 'no-model'

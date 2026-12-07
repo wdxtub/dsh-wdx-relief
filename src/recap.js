@@ -357,17 +357,6 @@ async function listCatalog(llm) {
 }
 
 /**
- * 模型选择对象 → 可用的锁；字段缺失或不合法时按「没有锁」处理。
- * @returns {{provider: string, model: string}|null}
- */
-function normalizeLock(lock) {
-  if (lock === null || typeof lock !== 'object') return null
-  if (typeof lock.provider !== 'string' || lock.provider === '') return null
-  if (typeof lock.model !== 'string' || lock.model === '') return null
-  return { provider: lock.provider, model: lock.model }
- }
-
-/**
  * 模型选择链。这里没有「自动」：一定是一个明确选中的模型。
  *
  * 顺序：
@@ -375,8 +364,7 @@ function normalizeLock(lock) {
  * 2. `chain`（可选的失败后备选，按顺序）；
  * 3. 以上都没有时返回空，调用方直接退回本地摘要——不会偷偷换成默认模型。
  *
- * `lock`（项目模型锁）存在时整条链只有这一条路由。
- * `withSources` 给设置页展示用，每个候选带上来源（preferred/first/chain/lock）。
+ * `withSources` 给设置页展示用，每个候选带上来源（preferred/first/chain/fallback）。
  *
  * @returns {Promise<Array<{provider: string, model: string, source?: string}>>}
  */
@@ -385,14 +373,10 @@ export async function resolveModelCandidates({
   defaultSelection,
   chain = '',
   limit = 4,
-  lock = null,
   preferred = '',
   withSources = false,
   catalog = null,
 }) {
-  const locked = normalizeLock(lock)
-  if (locked !== null) return [withSources ? { ...locked, source: 'lock' } : locked]
-
   const candidates = []
   const seen = new Set()
   const push = (provider, model, source) => {
@@ -575,10 +559,10 @@ async function lowestReasoningEffort(service, candidate, signal) {
  * 按模型链尝试生成一段文字；全部失败返回 null，由调用方退回本地兜底。
  * @returns {Promise<{ text: string, provider: string, model: string }|null>}
  */
-async function generateWithChain({ llm, defaultSelection, chain, preferred = '', system, prompt, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, acceptSalvage = true, lock = null, validate = null }) {
+async function generateWithChain({ llm, defaultSelection, chain, preferred = '', system, prompt, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, acceptSalvage = true, validate = null }) {
   const service = typeof llm === 'function' ? llm() : llm
   if (!service || typeof service.stream !== 'function') return null
-  const candidates = await resolveModelCandidates({ llm: service, defaultSelection, chain, preferred, lock })
+  const candidates = await resolveModelCandidates({ llm: service, defaultSelection, chain, preferred })
   // 整条链共享 30 秒预算：单次最多 12 秒（推理模型偶尔会想久一点），
   // 失败时仍留得出重试或换下一个候选的时间。
   const deadline = Date.now() + 30000
@@ -630,13 +614,12 @@ async function generateWithChain({ llm, defaultSelection, chain, preferred = '',
  * 按链尝试生成摘要；全部失败返回 null，由调用方退回本地拼接。
  * @returns {Promise<{ text: string, provider: string, model: string }|null>}
  */
-export async function generateSummary({ llm, defaultSelection, recap, chain, preferred = '', maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, lock = null }) {
+export async function generateSummary({ llm, defaultSelection, recap, chain, preferred = '', maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {} }) {
   return generateWithChain({
     llm,
     defaultSelection,
     chain,
     preferred,
-    lock,
     system: buildSummarySystemPrompt(maxWords),
     prompt: buildSummaryPrompt(recap),
     maxWords,
@@ -759,13 +742,12 @@ export function usableProgressText(text, { lang = 'zh', reasoning = '' } = {}) {
   return true
 }
 
-export async function generateProgressSummary({ llm, defaultSelection, progress, chain, preferred = '', lang = 'zh', signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, maxWords = DEFAULT_PROGRESS_WORDS, lock = null }) {
+export async function generateProgressSummary({ llm, defaultSelection, progress, chain, preferred = '', lang = 'zh', signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, maxWords = DEFAULT_PROGRESS_WORDS }) {
   return generateWithChain({
     llm,
     defaultSelection,
     chain,
     preferred,
-    lock,
     system: buildProgressSystemPrompt(maxWords, lang),
     prompt: buildProgressPrompt(progress, lang),
     maxWords,
@@ -808,7 +790,7 @@ function recapKey(turn, recap) {
   return [String(turn), recap.user ?? '', recap.assistant ?? '', recap.question ?? ''].join('\u0000')
 }
 
-export function createRecapService({ config, sessions, llm, defaultSelection, selectionLock = () => null, modelSettings = () => null, history, log = () => {} }) {
+export function createRecapService({ config, sessions, llm, defaultSelection, modelSettings = () => null, history, log = () => {} }) {
   /** sessionId -> { key, turn, recap, generatedTurn, model } */
   const cache = new Map()
   const inFlight = new Map()
@@ -830,15 +812,6 @@ export function createRecapService({ config, sessions, llm, defaultSelection, se
       ...base,
       preferred: String(override.preferred ?? ''),
       chain: String(override.chain ?? ''),
-    }
-  }
-
-  /** 锁定项目里的摘要只用锁定的模型；没锁 / 查询失败都按未锁定。 */
-  function lockedSelection(sessionId) {
-    try {
-      return selectionLock(sessionId) ?? null
-    } catch {
-      return null
     }
   }
 
@@ -882,7 +855,6 @@ export function createRecapService({ config, sessions, llm, defaultSelection, se
         chain: settings.chain,
         preferred: settings.preferred,
         maxWords: settings.maxWords,
-        lock: lockedSelection(sessionId),
         signal,
         log,
       })
@@ -1096,7 +1068,6 @@ export function createRecapService({ config, sessions, llm, defaultSelection, se
       const generated = await generateProgressSummary({
         llm,
         defaultSelection,
-        lock: lockedSelection(sessionId),
         preferred: settings.preferred,
         progress: {
           goal,

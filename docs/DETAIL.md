@@ -46,19 +46,6 @@ When the model writes a tool call as literal text (a `<tool_call>` / `<invoke>` 
 
 The same group covers a second recovery: when a tool call's arguments are not valid JSON (a long argument cut off, or a reasoning marker slipped in), the host reports `MALFORMED_RESPONSE` and fails the whole turn. The guard takes that step over on the `agent/request-error` seam: it appends a correction to the session (do not assume the call ran; resend in small chunks), then asks the host to retry. Two attempts per turn by default, with a shorter, harder instruction for the second. Turning off "Resend on malformed argument JSON" leaves such failures on the host's default error path.
 
-### Project model lock
-
-Click "Lock this project to its model" in the composer model menu to bind the session's original `cwd` to the model the session currently uses. Once locked:
-
-- The Host refuses model switching in the main session (`session.selectModel` returns `session/model-locked`). Newly created, resumed and forked sessions are moved back to the locked model before their first request, and a plugin reload runs one correction sweep over live sessions.
-- An `llm/stream` guard blocks a locked project's request before the network when its route is not the locked model, returning a failed stream (`MODEL_LOCKED`); this also covers auxiliary calls such as title generation that bypass `selectModel`.
-- Semantic summaries, progress summaries, next-message prediction and aside questions use only the locked route; when the locked model fails they fall back to local text and **never** to the default model or the cheap-model chain.
-- The sidebar session rows, the session header utilities and the model menu root carry a tag (default `LOCAL`; `modelLockTag` in settings can make it `PRIVATE`, `OFFLINE`, etc.).
-- Locks match by directory prefix (both the original project directory and the current working directory count); the deepest lock wins. They live in `$DSH_HOME/wdx-relief/model-locks.json`.
-- Turning the "Project model lock" switch off in settings stops enforcement and refusal while keeping the locks.
-
-API: `POST /api/wdx-relief/model-lock` with `{ action: 'locks' | 'state' | 'lock' | 'unlock', sessionId?, provider?, model? }`; `lock` targets the session's current model by default.
-
 ## Install
 
 In the DSH sidebar, go to **Plugins → Add plugin**, enter `dsh-wdx-relief`, then enable it. From a checkout, run `dsh plugin --profile <name> add ./dsh-wdx-relief`.
@@ -69,5 +56,4 @@ In the DSH sidebar, go to **Plugins → Add plugin**, enter `dsh-wdx-relief`, th
 - A default model must be configured. Prediction, the semantic recap, progress summaries, and Ask aside make model calls; the activity feed and the Follow up marker do not. The tool-call guard is zero-cost until it fires, then costs at most one extra model step (bounded by the correction limit).
 - Reply style is a soft prompt constraint, not a hard length limit.
 - Recaps are stored locally in `$DSH_HOME/wdx-relief/recaps.json` (up to 300 entries); Clear in the panel also drops the current-turn cache, and deleting the file clears the history.
-- Project model locks live in `$DSH_HOME/wdx-relief/model-locks.json` and match absolute paths by prefix; removing an entry or the file unlocks the project. In a locked project, model switching is refused and summaries/prediction/aside use only the locked model.
 - Ask aside keeps answers in panel memory only; closing the panel or switching sessions clears them.
