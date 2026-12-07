@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 0.16.0 — 2026-12-08
 
 - **移除「项目模型锁」**：输入框模型菜单里的锁定入口、侧边栏/标题栏的锁标签、`/api/wdx-relief/model-lock` 路由和 Host 侧的强制守卫（拒绝切换、对齐会话、`llm/stream` 出网拦截）全部删除；摘要、进度、预测、旁问不再查询锁，只按「摘要与进度模型」的模型链走。旧配置里的 `modelLock` / `modelLockTag` 字段保留在校验 schema 里以兼容旧 profile，不再有任何效果；本地 `$DSH_HOME/wdx-relief/model-locks.json` 不会再被读取。
 
