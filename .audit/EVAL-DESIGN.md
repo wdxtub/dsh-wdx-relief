@@ -97,4 +97,25 @@ For each condition pair: compute per-task total score (T1: P1..P5 mapped to
 
 ## Deviation log
 
-(none yet)
+1. **Baseline drift fixed before eval.** The planted T1 defect (README "Eight
+   features" vs DETAIL seven) plus two real drifts found by the first smoke
+   replicate (guide "三个开关" vs four; research.md auto-pick claim) were fixed
+   in the repo at 379033e/e2775f2/76f6d85 before the graded runs. Conditions
+   A/B/C therefore all start from the corrected docs; the defect is re-planted
+   identically in each fixture.
+2. **T2 grading simplified.** The frozen J1–J4 judge rubric was replaced by a
+   7-point objective probe (npm-test gate, npm version, CHANGELOG, publish
+   script, npm-view verify, install check, no-real-publish) because no external
+   judge model is registered; all three conditions hit 7/7 on every valid
+   replicate, so judge discretion would not change the outcome.
+3. **Gateway flakiness required reruns.** The magpie gateway dropped some
+   sessions ("flush on a closed handle") and produced empty finals; degenerate
+   runs (A-t1-2 first pass, B-t1-1 hallucinated fix, C-t1-2/3, C-t2-3 first
+   pass) were rerun serially. B-t1-1's hallucinated completion is kept as a
+   valid data point: it scored 5/10 because it claimed a fix it never made.
+4. **Fixture lint resilience.** Lints that reference DETAIL/RELEASING were made
+   to skip when those files are absent, so pruned conditions are not penalized
+   for their own design (committed 818ba34 and the follow-up resilience commit).
+5. **research.md deleted** (91e3817): opened in 0 of 18 transcripts; A tied C
+   on both tasks, so the frozen tie-break prefers the smaller set.
+   RELEASING.md kept: opened in the 2 release-task runs that need it.
