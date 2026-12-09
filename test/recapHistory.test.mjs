@@ -46,17 +46,15 @@ test('history survives a reload and caps its size', () => {
   assert.deepEqual(reopened.list('s1').map((item) => item.summary), ['第 5 条', '第 4 条', '第 3 条'])
 })
 
-test('history rejects malformed entries and clears per session', () => {
+test('history rejects malformed entries and keeps sessions separate', () => {
   const { history } = store()
   assert.equal(history.append(null), false)
   assert.equal(history.append({ summary: '没有会话' }), false)
   history.append({ sessionId: 's1', seq: 1, summary: '要保留' })
   history.append({ sessionId: 's2', seq: 1, summary: '也保留' })
-  history.clear('s1')
-  assert.deepEqual(history.list('s1'), [])
+  assert.equal(history.list('s1').length, 1)
   assert.equal(history.list('s2').length, 1)
-  history.clear()
-  assert.deepEqual(history.list('s2'), [])
+  assert.deepEqual(history.list('missing'), [])
 })
 
 test('progress entries dedupe by turn and bucket and coexist with summaries', () => {

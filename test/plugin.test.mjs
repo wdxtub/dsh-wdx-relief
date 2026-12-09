@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 
-import { BTW_PATH, Config, PROGRESS_PATH, RECAP_PATH, RECAPS_PATH, ROUTE_PATH, apply, inject, name } from '../index.js'
+import { BTW_PATH, Config, PROGRESS_PATH, RECAP_PATH, RECAPS_PATH, ROUTE_PATH, TRACE_PATH, apply, inject, name } from '../index.js'
 
 // apply() 把回顾历史写进 $DSH_HOME；测试用临时目录，避免污染真实 home。
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'wdx-relief-test-'))
@@ -19,17 +19,22 @@ function assistantMessage(text) {
 }
 
 function createHostContext(output = '修一下失败的测试', options = {}) {
+  const sessionId = options.sessionId || 'session-1'
   const session = {
-    id: 'session-1',
+    id: sessionId,
     seq: 3,
     deriveMessages: () => [userMessage('测试挂了'), assistantMessage('要我修吗？')],
+  }
+  // sessionCwd 提供时给会话补上 header.cwd（按项目过滤等场景需要）；不提供就不带 header。
+  if (typeof options.sessionCwd === 'string') {
+    session.header = { id: sessionId, version: 4, createdAt: 0, cwd: options.sessionCwd, isSeeded: false }
   }
   const routes = new Map()
   let llmCalls = 0
   const listeners = []
   const handlers = new Map()
   const ctx = {
-    sessions: { get: (id) => (id === 'session-1' ? session : undefined) },
+    sessions: { get: (id) => (id === sessionId ? session : undefined) },
     effect: (fn) => fn(),
     on(name, listener) {
       listeners.push(name)
@@ -62,7 +67,7 @@ function createHostContext(output = '修一下失败的测试', options = {}) {
       }
       if (name === 'agents') {
         return {
-          get: (id) => (id === 'session-1'
+          get: (id) => (id === sessionId
             ? { model: { current: () => ({ provider: 'agent-provider', model: 'agent-model' }) } }
             : undefined),
         }
@@ -132,6 +137,8 @@ test('host plugin declares its route and config', () => {
   assert.equal(config.pendingTurns.get(), 3)
   assert.equal(config.recapModel.get(), '')
   assert.equal(config.recapModelChain.get(), '')
+  // 这两个字段只为兼容旧 profile 保留，不再参与模型选择。
+  assert.equal(config.advisor.get(), false)
   assert.equal(config.modelLock.get(), true)
   assert.equal(config.modelLockTag.get(), 'LOCAL')
   assert.equal(config.defaultTab.get(), 'recaps')
@@ -216,6 +223,38 @@ test('recap route returns the last turn and caches it', async () => {
   assert.equal((await second.json()).data.cached, true)
 })
 
+test('trace route explains what the recap actually did', async () => {
+  const host = createHostContext()
+  apply(host.ctx, recapConfig())
+  const recap = host.route(RECAP_PATH)
+  assert.equal((await recap.fetch(request({ sessionId: 'session-1' }, RECAP_PATH))).status, 200)
+  // 第二次命中缓存：日志要能说明「没重新调模型」，而不是干脆不出现。
+  await recap.fetch(request({ sessionId: 'session-1' }, RECAP_PATH))
+
+  const trace = host.route(TRACE_PATH)
+  assert.equal(trace.path, TRACE_PATH)
+  assert.deepEqual(trace.methods, ['POST'])
+  const body = await (await trace.fetch(request({ sessionId: 'session-1', limit: 10 }, TRACE_PATH))).json()
+  assert.equal(body.ok, true)
+  const entries = body.data.items
+  assert.equal(entries.length, 2)
+  // 最新在前：第一条是命中缓存那次。
+  assert.equal(entries[0].kind, 'recap')
+  assert.equal(entries[0].event, 'skip')
+  assert.match(entries[0].detail, /命中缓存/)
+  assert.equal(entries[1].event, 'done')
+  assert.equal(entries[1].turn, 1)
+  assert.equal(typeof entries[1].text, 'string')
+  assert.equal(body.data.total, 2)
+
+  // 清空只清这份内存记录。
+  const cleared = await (await trace.fetch(request({ sessionId: 'session-1', clear: true }, TRACE_PATH))).json()
+  assert.equal(cleared.ok, true)
+  assert.equal(cleared.data.removed, 2)
+  const after = await (await trace.fetch(request({ sessionId: 'session-1' }, TRACE_PATH))).json()
+  assert.deepEqual(after.data.items, [])
+})
+
 test('recaps route lists generated recap history for one session', async () => {
   const host = createHostContext()
   apply(host.ctx, recapConfig())
@@ -240,68 +279,49 @@ test('recaps route lists generated recap history for one session', async () => {
 
   const stored = readFileSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), 'utf8')
   assert.match(stored, /修一下失败的测试/)
-
-  const cleared = await route.fetch(request({ sessionId: 'session-1', clear: true }, RECAPS_PATH))
-  assert.deepEqual((await cleared.json()).data.items, [])
-  const afterClear = await route.fetch(request({ sessionId: 'session-1' }, RECAPS_PATH))
-  assert.deepEqual((await afterClear.json()).data.items, [])
-
-  // 清空历史也要丢掉内存缓存；否则当前轮继续命中缓存，列表却永远是空的。
-  const beforeRegenerate = host.llmCalls()
-  const regenerated = await host.route(RECAP_PATH).fetch(request({ sessionId: 'session-1' }, RECAP_PATH))
-  assert.equal((await regenerated.json()).data.cached, undefined)
-  assert.equal(host.llmCalls(), beforeRegenerate + 1)
-  const refilled = await route.fetch(request({ sessionId: 'session-1' }, RECAPS_PATH))
-  assert.equal((await refilled.json()).data.items.length, 1)
-  await route.fetch(request({ sessionId: 'session-1', clear: true }, RECAPS_PATH))
 })
 
 test('recap route records a local fallback so the panel matches the composer line', async () => {
-  const host = createHostContext('')
+  const host = createHostContext('', { sessionId: 'fallback-1' })
   apply(host.ctx, recapConfig())
-  await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1', clear: true }, RECAPS_PATH))
 
-  const response = await host.route(RECAP_PATH).fetch(request({ sessionId: 'session-1' }, RECAP_PATH))
+  const response = await host.route(RECAP_PATH).fetch(request({ sessionId: 'fallback-1' }, RECAP_PATH))
   const body = await response.json()
   assert.equal(body.data.degraded, true)
   assert.match(body.data.recap.summary, /测试挂了/)
 
-  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1' }, RECAPS_PATH))
+  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'fallback-1' }, RECAPS_PATH))
   const items = (await list.json()).data.items
   assert.equal(items.length, 1)
   assert.equal(items[0].summary, body.data.recap.summary)
   assert.equal(items[0].degraded, true)
-  await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1', clear: true }, RECAPS_PATH))
 })
 
 test('turn/end fills in a recap when no client is watching', async () => {
-  const host = createHostContext()
+  const host = createHostContext(undefined, { sessionId: 'turnend-1' })
   apply(host.ctx, recapConfig())
-  await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1', clear: true }, RECAPS_PATH))
 
   // 没有前端请求，只有会话自己发出的 turn/end。
   host.call('session/event', host.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   await waitFor(() => host.llmCalls() === 1)
   assert.equal(host.llmCalls(), 1)
 
-  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1' }, RECAPS_PATH))
+  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'turnend-1' }, RECAPS_PATH))
   const items = (await list.json()).data.items
   assert.equal(items.length, 1)
   assert.equal(items[0].summary, '修一下失败的测试')
   assert.equal(items[0].turn, 1)
 
   // 前端随后为同一轮请求时命中缓存，不会重复调模型。
-  const again = await host.route(RECAP_PATH).fetch(request({ sessionId: 'session-1' }, RECAP_PATH))
+  const again = await host.route(RECAP_PATH).fetch(request({ sessionId: 'turnend-1' }, RECAP_PATH))
   const body = await again.json()
   assert.equal(body.data.cached, true)
   assert.equal(host.llmCalls(), 1)
-  await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1', clear: true }, RECAPS_PATH))
 })
 
 test('turn/end fallback skips subagent sessions and the disabled switch', async () => {
-  const host = createHostContext()
+  const host = createHostContext('', { sessionId: 'subagent-1' })
   apply(host.ctx, recapConfig())
-  await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1', clear: true }, RECAPS_PATH))
 
   host.session.header = { origin: 'subagent' }
   host.call('session/event', host.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
@@ -309,16 +329,15 @@ test('turn/end fallback skips subagent sessions and the disabled switch', async 
   assert.equal(host.llmCalls(), 0)
 
   host.session.header = {}
-  const off = createHostContext()
+  const off = createHostContext('', { sessionId: 'off-1' })
   apply(off.ctx, recapConfig({ recap: false }))
   off.call('session/event', off.session, { type: 'turn/end', data: { turn: 1 } })
   await new Promise((resolve) => setTimeout(resolve, 50))
   assert.equal(off.llmCalls(), 0)
-  await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1', clear: true }, RECAPS_PATH))
 })
 
 test('progress route appends one snapshot per turn and bucket', async () => {
-  const host = createHostContext()
+  const host = createHostContext(undefined, { sessionId: 'progress-1' })
   apply(host.ctx, recapConfig())
   const route = host.route(PROGRESS_PATH)
   assert.equal(route.path, PROGRESS_PATH)
@@ -334,20 +353,20 @@ test('progress route appends one snapshot per turn and bucket', async () => {
     silenceMs: 600000,
     steps: 2,
   }
-  const first = await route.fetch(request({ sessionId: 'session-1', entry }, PROGRESS_PATH))
+  const first = await route.fetch(request({ sessionId: 'progress-1', entry }, PROGRESS_PATH))
   assert.equal(first.status, 200)
   assert.deepEqual(await first.json(), { ok: true, data: { appended: true } })
 
-  const again = await route.fetch(request({ sessionId: 'session-1', entry }, PROGRESS_PATH))
+  const again = await route.fetch(request({ sessionId: 'progress-1', entry }, PROGRESS_PATH))
   assert.deepEqual(await again.json(), { ok: true, data: { appended: false } })
 
   const next = await route.fetch(request({
-    sessionId: 'session-1',
+    sessionId: 'progress-1',
     entry: { ...entry, bucket: 2, severity: 1, summary: '第 2 轮 · 运行 job_output · 等待 20 分' },
   }, PROGRESS_PATH))
   assert.deepEqual(await next.json(), { ok: true, data: { appended: true } })
 
-  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'session-1' }, RECAPS_PATH))
+  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'progress-1' }, RECAPS_PATH))
   const items = (await list.json()).data.items
   assert.equal(items.length, 2)
   assert.equal(items[0].kind, 'progress')
@@ -356,7 +375,7 @@ test('progress route appends one snapshot per turn and bucket', async () => {
   assert.equal(items[0].status, 'stalled')
 
   const invalid = await route.fetch(request({
-    sessionId: 'session-1',
+    sessionId: 'progress-1',
     entry: { turn: 0, bucket: 1, summary: 'x' },
   }, PROGRESS_PATH))
   assert.equal(invalid.status, 400)
@@ -687,9 +706,14 @@ test('client bundle registers the composer ghost prediction and settings page', 
     'conversation.session.header.utilities',
     'sidebar.right.pane.tab',
     'conversation.input.overlay',
+    'conversation.input.overlay',
+    'conversation.input.right',
+    'conversation.input.overlay',
     'conversation.input.dock',
     'plugins.bundle.config',
   ])
+  // 顾问选择已经完全从模型菜单里拆出来：菜单里不再追加任何一行。
+  assert.equal(registrations.some((entry) => entry.options.name === 'conversation.input.model.options'), false)
   assert.equal(tabTypes.length, 1)
   assert.equal(tabTypes[0].id, 'wdx-relief')
   assert.equal(tabTypes[0].kind, 'wdx-relief')
@@ -718,7 +742,25 @@ test('client bundle registers the composer ghost prediction and settings page', 
   assert.equal(overlay.locale, 'wdx-relief')
   assert.equal(overlay.inject('session-1').hooks.settings.getSnapshot().value.enabled, true)
 
-  const recap = registrations[3].options
+  const advisorPicker = registrations[3].options
+  assert.equal(advisorPicker.id, 'wdx-advisor-picker')
+  assert.equal(advisorPicker.order, 60)
+  assert.equal(typeof advisorPicker.inject, 'function')
+  // 目录按主模型过滤，主模型是会话级的：浮层必须把 sessionId 带给 Host。
+  assert.equal(advisorPicker.inject('session-1').sessionId, 'session-1')
+
+  // 状态芯片常驻 composer 工具行，是顾问选择唯一的入口。
+  const advisorChip = registrations[4].options
+  assert.equal(advisorChip.id, 'wdx-advisor-chip')
+  assert.equal(advisorChip.order, 40)
+  assert.equal(typeof registrations[4].component, 'function')
+
+  const advisorStatus = registrations[5].options
+  assert.equal(advisorStatus.id, 'wdx-advisor-status')
+  assert.equal(advisorStatus.order, 55)
+  assert.equal(advisorStatus.inject('session-1').sessionId, 'session-1')
+
+  const recap = registrations[6].options
   assert.equal(recap.id, 'wdx-turn-line-above')
   assert.equal(recap.order, 30)
   const recapInjected = recap.inject('session-1')
@@ -739,10 +781,13 @@ test('client bundle registers the composer ghost prediction and settings page', 
 
   assert.equal(typeof client.BtwSection, 'function')
 
-  // 设置页必须能读写摘要模型字段，否则改了下拉也保存不了。
+  // 设置页必须能读写顾问字段；「摘要与进度模型」已移除，不该再出现在表单里。
   const fields = modelFields[0] ?? []
-  for (const field of ['recapModel', 'recapModelChain']) {
+  for (const field of ['advisor', 'advisorMode', 'advisorInterval']) {
     assert.ok(fields.includes(field), field)
+  }
+  for (const field of ['recapModel', 'recapModelChain']) {
+    assert.equal(fields.includes(field), false, field)
   }
 
   const configRegistration = registrations.find((entry) => entry.options.name === 'plugins.bundle.config')
@@ -757,8 +802,10 @@ test('client bundle registers the composer ghost prediction and settings page', 
   assert.equal(settings.recapProgress.text, 'true')
   assert.equal(settings.recapStallSeconds.text, '600')
   assert.equal(settings.pendingTurns.text, '3')
+  assert.equal(settings.advisorMode.text, 'periodic')
+  assert.equal(settings.advisorInterval.text, '10')
   assert.equal(typeof settings.recapActivity.text, 'string')
-  assert.equal(settings.recapModelChain.text, '')
+
   assert.equal(settings.defaultTab.text, 'recaps')
   assert.equal(settings.verbosity.text, 'low')
   assert.equal(settings.actionable.text, 'true')
@@ -817,8 +864,6 @@ test('bundle settings page exposes the tool-call guard controls', () => {
     recapStallSeconds: field('600'),
     pendingTurns: field('3'),
     recapActivity: field('false'),
-    recapModel: field(''),
-    recapModelChain: field(''),
     defaultTab: field('recaps'),
     verbosity: field('low'),
     actionable: field('true'),
@@ -853,7 +898,7 @@ test('bundle settings page exposes the tool-call guard controls', () => {
     for (const child of node.children || []) walk(child)
   })(tree)
 
-  for (const key of ['features', 'turnLine', 'reply', 'toolRepair', 'toolRepairJson', 'recap', 'recapProgress', 'stallSeconds', 'recapActivity', 'recapModel', 'recapModelGroup', 'modelChain', 'eli5', 'toolRepairLang', 'toolRepairMaxCorrections', 'toolRepairDebugLog', 'defaultTab']) {
+  for (const key of ['features', 'turnLine', 'reply', 'toolRepair', 'toolRepairJson', 'recap', 'recapProgress', 'stallSeconds', 'recapActivity', 'recap', 'eli5', 'toolRepairLang', 'toolRepairMaxCorrections', 'toolRepairDebugLog', 'defaultTab']) {
     assert.ok(keys.includes(key), key)
   }
   for (const key of ['recapTiming', 'recapReasoning', 'recapPlacement', 'minTurns', 'cooldownTurns', 'similarity', 'maxWords', 'length', 'writing']) {
@@ -1407,10 +1452,9 @@ test('recap history filters summaries and progress entries', () => {
     useState(initial) {
       calls += 1
       if (calls === 1) return [{ status: 'ready', items: [progress, summary] }, () => {}]
-      if (calls === 2) return ['progress', () => {}]
+      if (calls === 2) return [['progress'], () => {}]
       if (calls === 3) return ['desc', () => {}]
       if (calls === 4) return ['p:2:2:2000:1', () => {}]
-      if (calls === 5) return [true, () => {}]
       return [initial, () => {}]
     },
     useEffect() {},
@@ -1444,9 +1488,9 @@ test('recap history filters summaries and progress entries', () => {
   assert.match(json, /总耗时/)
   assert.match(json, /未回复/)
   assert.match(json, /等待/)
-  assert.match(json, /wdxp-confirm/)
-  assert.match(json, /确认清空/)
+  // 多选：只看进度时摘要被筛掉；工具栏没有清空入口。
   assert.doesNotMatch(json, /旧摘要/)
+  assert.doesNotMatch(json, /清空/)
 })
 
 test('expanded line reuses the recap reply from history instead of the request', () => {
@@ -2159,9 +2203,10 @@ test('relief panel shows recap and aside tabs, defaulting to recap', () => {
   assert.equal(tabs.type, 'div')
   assert.equal(tabs.props.role, 'tablist')
   var tabButtons = tabs.children[0]
-  assert.equal(tabButtons.length, 2)
+  assert.equal(tabButtons.length, 3)
   assert.equal(tabButtons[0].props.id, 'wdxp-tab-recaps')
   assert.equal(tabButtons[0].props['aria-selected'], true)
+  assert.equal(tabButtons[2].props.id, 'wdxp-tab-trace')
   assert.equal(panel.children[0][2].props.id, 'wdxp-pane-recaps')
   assert.equal(panel.children[0][2].children[0].type, client.RecapHistorySection)
 
@@ -2176,6 +2221,15 @@ test('relief panel shows recap and aside tabs, defaulting to recap', () => {
   assert.equal(btwTabs[1].props['aria-selected'], true)
   assert.equal(btwPanel.children[0][2].children[0], null)
   assert.equal(btwPanel.children[0][3].children[0].type, client.BtwSection)
+
+  // 第三个 Tab 是「日志」，默认 Tab 也可以设成它。
+  assert.equal(panel.children[0][4].props.id, 'wdxp-pane-trace')
+  assert.equal(panel.children[0][4].children[0], null)
+  const tracePanel = client.ReliefPanel({ sessionId: 'session-1', t, defaultTab: 'trace' })
+  var traceTabs = tracePanel.children[0][1].children[0]
+  assert.equal(traceTabs[2].props['aria-selected'], true)
+  assert.equal(tracePanel.children[0][2].children[0], null)
+  assert.equal(tracePanel.children[0][4].children[0].type, client.TraceSection)
 
   const recaps = client.RecapHistorySection({ sessionId: 'session-1', t })
   assert.equal(recaps.type, 'div')
@@ -2239,7 +2293,7 @@ test('recap history marks the latest turn as waiting for a reply', () => {
     useState(initial) {
       calls += 1
       if (calls === 1) return [{ status: 'ready', items: items }, () => {}]
-      if (calls === 2) return ['all', () => {}]
+      if (calls === 2) return [['summary', 'progress'], () => {}]
       if (calls === 3) return ['desc', () => {}]
       if (calls === 4) return ['s:3', () => {}]
       return [initial, () => {}]
@@ -2288,6 +2342,40 @@ test('recap history marks the latest turn as waiting for a reply', () => {
   assert.match(JSON.stringify(inWindow), /wdxp-groupPending/)
 })
 
+test('log tab renders its toolbar, hint and empty state before any fetch resolves', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+  const react = {
+    createElement(type, props, ...children) { return { type, props: props || {}, children } },
+    useState(initial) { return [initial, () => {}] },
+    useEffect() {},
+    useRef() { return { current: null } },
+    useLayoutEffect() {},
+  }
+  const client = loaded.factory((id) => {
+    if (id === 'react') return react
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+
+  const t = (key) => key
+  const section = client.TraceSection({ sessionId: 'session-1', t })
+  assert.equal(section.props.className, 'wdxp-body')
+  const parts = section.children[0]
+  const toolbar = parts[0]
+  assert.equal(toolbar.props.className, 'wdxl-toolbar')
+  const toolbarParts = toolbar.children[0]
+  // 状态位 + 清空 + 刷新：三段，都在第一行。
+  assert.equal(toolbarParts.length, 3)
+  assert.equal(typeof toolbarParts[1].props.onClick, 'function')
+  assert.equal(typeof toolbarParts[2].props.onClick, 'function')
+  assert.ok(parts[1].props.className.includes('wdxp-note'))
+  // 初始是「正在读取…」，不是空白。
+  assert.equal(parts[2].children[0], '正在读取…')
+})
+
 test('a Host fallback progress entry names its source in the panel', () => {
   const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   let loaded = null
@@ -2306,7 +2394,7 @@ test('a Host fallback progress entry names its source in the panel', () => {
     useState(initial) {
       calls += 1
       if (calls === 1) return [{ status: 'ready', items: items }, () => {}]
-      if (calls === 2) return ['all', () => {}]
+      if (calls === 2) return [['progress'], () => {}]
       if (calls === 3) return ['desc', () => {}]
       if (calls === 4) return [openKey, () => {}]
       return [initial, () => {}]
@@ -2332,6 +2420,58 @@ test('a Host fallback progress entry names its source in the panel', () => {
   assert.doesNotMatch(JSON.stringify(local), /Host 补记/)
 })
 
+test('advisor entries fold to one line and expand to the full advice', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+
+  const advice = '先核对断言。\n第二条建议：把超时调大。\n第三条：补一条回归测试。'
+  const items = [{
+    sessionId: 's1', seq: 7, kind: 'advisor', turn: 1, step: 10, steps: 10, at: 1700000007000,
+    summary: advice, provider: 'p', model: 'm', modelName: 'advisor-model', durationMs: 4000,
+  }]
+  let calls = 0
+  let openKey = null
+  const react = {
+    createElement(type, props, ...children) { return { type, props: props || {}, children } },
+    useState(initial) {
+      calls += 1
+      if (calls === 1) return [{ status: 'ready', items: items }, () => {}]
+      if (calls === 2) return [['review'], () => {}]
+      if (calls === 3) return ['desc', () => {}]
+      if (calls === 4) return [openKey, () => {}]
+      return [initial, () => {}]
+    },
+    useEffect() {},
+    useRef(value) { return { current: value } },
+    useLayoutEffect() {},
+  }
+  const client = loaded.factory((id) => {
+    if (id === 'react') return react
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+
+  // 折叠态：行内正文只留一行（clamp）；详情未渲染，全文只在行内 title 里。
+  calls = 0
+  openKey = null
+  const folded = client.RecapHistorySection({ sessionId: 's1', t: (key) => key, running: false, currentTurn: 1 })
+  const foldedJson = JSON.stringify(folded)
+  assert.match(foldedJson, /wdxp-rowTextClamp/)
+  assert.match(foldedJson, /第三条：补一条回归测试。/)
+  assert.doesNotMatch(foldedJson, /advisor-model/)
+
+  // 展开态：行内不再 clamp（行本身就是全文），详情只补行数和元信息。
+  calls = 0
+  openKey = 'a:7:1:10'
+  const expanded = client.RecapHistorySection({ sessionId: 's1', t: (key) => key, running: false, currentTurn: 1 })
+  const expandedJson = JSON.stringify(expanded)
+  assert.doesNotMatch(expandedJson, /wdxp-rowTextClamp/)
+  assert.match(expandedJson, /advisor-model/)
+  assert.match(expandedJson, /共 3 行/)
+})
+
 test('recap history marks a next-step turn as pending', () => {
   const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   let loaded = null
@@ -2349,7 +2489,7 @@ test('recap history marks a next-step turn as pending', () => {
     useState(initial) {
       calls += 1
       if (calls === 1) return [{ status: 'ready', items: items }, () => {}]
-      if (calls === 2) return ['all', () => {}]
+      if (calls === 2) return [['summary'], () => {}]
       if (calls === 3) return ['desc', () => {}]
       return [initial, () => {}]
     },
@@ -2420,19 +2560,19 @@ test('recap history empty/error/pending copy follows the actual switches and run
     sessionId: 's1', seq: 3, kind: 'progress', turn: 1, bucket: 1, anchor: 1000, at: 1700000002000,
     status: 'stalled', summary: '第 1 轮 · 等待', elapsedMs: 600000, silenceMs: 600000, steps: 1,
   }
-  const noSummaryPending = render([{ status: 'ready', items: [progressOnly] }, 'pending'], { running: false, currentTurn: 1, summaryEnabled: false, progressEnabled: true })
+  const noSummaryPending = render([{ status: 'ready', items: [progressOnly] }, ['pending']], { running: false, currentTurn: 1, summaryEnabled: false, progressEnabled: true })
   assert.match(noSummaryPending, /语义摘要已关闭/)
 
-  const runningPending = render([{ status: 'ready', items: [pendingItem] }, 'pending'], { running: true, currentTurn: 1 })
+  const runningPending = render([{ status: 'ready', items: [pendingItem] }, ['pending']], { running: true, currentTurn: 1 })
   assert.match(runningPending, /正在跑的这轮不标待跟进/)
-  const count = render([{ status: 'ready', items: [pendingItem] }, 'all'], { running: false, currentTurn: 1 })
+  const count = render([{ status: 'ready', items: [pendingItem] }, ['summary', 'progress', 'pending']], { running: false, currentTurn: 1 })
   assert.match(count, /1 轮/)
 
   const progressItem = {
     sessionId: 's1', seq: 2, kind: 'progress', turn: 1, bucket: 1, anchor: 1000, at: 1700000001000,
     status: 'stalled', summary: '第 1 轮 · 等待', elapsedMs: 600000, silenceMs: 600000, steps: 1,
   }
-  const span = render([{ status: 'ready', items: [progressItem] }, 'all'], { running: false, currentTurn: 1 })
+  const span = render([{ status: 'ready', items: [progressItem] }, ['summary', 'progress']], { running: false, currentTurn: 1 })
   assert.match(span, /用时 10 分/)
 })
 
@@ -2467,8 +2607,8 @@ test('recap groups carry turn markers and the jumped turn opens first', () => {
     { sessionId: 's1', seq: 3, kind: 'answered', turn: 2, at: 1700000002000, summary: '第二轮摘要', user: 'u2', assistant: 'a2' },
   ]
 
-  // useState 的顺序：state / filter / order / openKey / confirmClear / clearError / openTurn。
-  presetStates = [{ status: 'ready', items: items }, 'all', 'desc', null, false, false, 't:1']
+  // useState 的顺序：state / kinds / order / openKey / openTurn。
+  presetStates = [{ status: 'ready', items: items }, ['summary', 'progress'], 'desc', null, 't:1']
   calls = 0
   const json = JSON.stringify(client.RecapHistorySection({ sessionId: 's1', t: (key) => key, jumpTurn: 1, jumpRevision: 2 }))
   assert.match(json, /"data-wdx-turn":"1"/)

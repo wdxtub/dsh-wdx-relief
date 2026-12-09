@@ -185,6 +185,36 @@ export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () =>
       if (!entry || typeof entry.sessionId !== 'string' || entry.sessionId === '') return false
       const list = load()
 
+      // 顾问审阅：一轮里可以有多条（每 N 步一条），按 (turn, step) 去重，
+      // 不能沿用「每轮只留一条摘要」的规则，否则会挤掉这一轮的摘要。
+      if (entry.kind === 'advisor') {
+        const turn = positiveInteger(entry.turn)
+        const step = positiveInteger(entry.step)
+        const summary = text(entry.summary, 6000).trim()
+        if (turn === 0 || step === 0 || summary === '') return false
+        if (list.some((item) => item.kind === 'advisor'
+          && item.sessionId === entry.sessionId
+          && item.turn === turn
+          && item.step === step)) return false
+        list.push({
+          sessionId: entry.sessionId,
+          seq: entry.seq,
+          kind: 'advisor',
+          turn,
+          step,
+          at: typeof entry.at === 'number' ? entry.at : Date.now(),
+          summary,
+          provider: text(entry.provider, 80),
+          model: text(entry.model, 120),
+          modelName: text(entry.modelName, 160),
+          steps: nonNegative(entry.steps),
+          durationMs: nonNegative(entry.durationMs),
+        })
+        while (list.length > maxEntries) list.shift()
+        save()
+        return true
+      }
+
       if (entry.kind === 'progress') {
         const turn = positiveInteger(entry.turn)
         const bucket = positiveInteger(entry.bucket)
@@ -225,7 +255,7 @@ export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () =>
       const turn = positiveInteger(entry.turn)
       if (turn > 0) {
         // 每组轮次只留一条摘要；文字沿用上一轮时也保留当轮这一条。
-        const existing = list.find((item) => item.kind !== 'progress' && item.sessionId === entry.sessionId && item.turn === turn)
+        const existing = list.find((item) => item.kind !== 'progress' && item.kind !== 'advisor' && item.sessionId === entry.sessionId && item.turn === turn)
         if (existing !== undefined) {
           // 模型失败时的本地兜底已经显示在输入框上方；之后模型恢复并给出同轮摘要时，
           // 用真摘要替换它，而不是让低质量的本地拼接占住这一轮。
@@ -243,11 +273,11 @@ export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () =>
           return false
         }
       } else {
-        if (list.some((item) => item.sessionId === entry.sessionId && item.kind !== 'progress' && item.seq === entry.seq)) return false
+        if (list.some((item) => item.sessionId === entry.sessionId && item.kind !== 'progress' && item.kind !== 'advisor' && item.seq === entry.seq)) return false
         // 旧记录没有 turn：重启后同一轮可能重新生成一次，摘要没变就不再记一条。
         let lastRecap = null
         for (let index = list.length - 1; index >= 0; index -= 1) {
-          if (list[index].sessionId === entry.sessionId && list[index].kind !== 'progress') {
+          if (list[index].sessionId === entry.sessionId && list[index].kind !== 'progress' && list[index].kind !== 'advisor') {
             lastRecap = list[index]
             break
           }
@@ -267,6 +297,18 @@ export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () =>
         degraded: entry.degraded === true,
       })
       while (list.length > maxEntries) list.shift()
+      save()
+      return true
+    },
+
+    /** 删除一个会话的全部回顾条目（归档清理时用）；返回是否真的删了东西。 */
+    removeSession(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return false
+      const list = load()
+      const before = list.length
+      const kept = list.filter((item) => item.sessionId !== sessionId)
+      if (kept.length === before) return false
+      entries = kept
       save()
       return true
     },
@@ -321,13 +363,6 @@ export function createRecapHistory({ file, maxEntries = MAX_ENTRIES, log = () =>
         if (best === null || (item.at || 0) < (best.at || 0)) best = item
       }
       return best === null ? '' : best.jobGoal
-    },
-
-    clear(sessionId) {
-      const list = load()
-      const next = sessionId === undefined ? [] : list.filter((item) => item.sessionId !== sessionId)
-      entries = next
-      save()
     },
   }
 }

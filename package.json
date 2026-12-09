@@ -1,7 +1,7 @@
 {
   "name": "dsh-wdx-relief",
-  "version": "0.16.0",
-  "description": "Take the friction out of daily DSH work: predicted next messages, a live turn line above the composer, per-turn recaps/progress with follow-up markers, and sidebar side questions that stay out of the model context.",
+  "version": "0.17.0",
+  "description": "Take the friction out of daily DSH work: predicted next messages, a live turn line above the composer, per-turn recaps/progress with follow-up markers, a read-only advisor model that reviews the main model every N steps, and sidebar side questions that stay out of the model context.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -9,7 +9,8 @@
     "./client": "./client/client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./assets/*": "./client/*"
   },
   "files": [
     "index.js",
@@ -33,6 +34,7 @@
     "client": {
       "platform": "web",
       "inject": [
+        "@deepseek-ai/dsh-api-gateway",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-plugin-manager",
@@ -74,6 +76,8 @@
     "web-ui",
     "productivity",
     "dsh-plugin",
+    "advisor",
+    "advisor-mode",
     "dsh-bundle"
   ],
   "icon": "./icon.svg",

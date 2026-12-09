@@ -273,7 +273,7 @@ export function watchEntryOf(state, bucket, nowMs, stallMs) {
   return { bucket: current, from, to, digest }
 }
 
-export function createProgressWatch({ history, config, log = () => {} }) {
+export function createProgressWatch({ history, config, log = () => {}, trace = () => {} }) {
   /** sessionId -> 观察状态 */
   const states = new Map()
 
@@ -299,6 +299,16 @@ export function createProgressWatch({ history, config, log = () => {} }) {
         const oldest = states.keys().next().value
         if (oldest !== undefined) states.delete(oldest)
       }
+      // 新的一轮开始：日志里留个记号，之后「没写进度」就能分清是没进这一档还是没触发。
+      if (previous === null || (previous.turn || 0) !== (next.turn || 0)) {
+        trace({
+          kind: 'progress',
+          event: 'ready',
+          sessionId: session.id,
+          turn: next.turn,
+          text: `Host 侧开始观察第 ${next.turn} 轮（页面不在前台也能补记录）`,
+        })
+      }
       states.set(session.id, next)
     } catch (error) {
       log('[wdx-relief] progress watch observe failed', error)
@@ -322,7 +332,18 @@ export function createProgressWatch({ history, config, log = () => {} }) {
           && item.bucket === entry.bucket
           && (Math.abs((item.windowFromMs || 0) - entry.from) <= 60000
             || Math.abs((item.anchor || 0) - state.anchor) <= 60000))
-        if (existing) continue
+        if (existing) {
+          trace({
+            kind: 'progress',
+            event: 'skip',
+            sessionId,
+            turn: state.turn,
+            step: Number(state.steps) || 0,
+            text: `Host 兜底：第 ${state.turn} 轮第 ${entry.bucket} 档已有记录，跳过`,
+            detail: `${(entry.digest.actions || []).map((verb) => VERB_LABELS[verb] || VERB_LABELS.other).join('；')}`,
+          })
+          continue
+        }
         const summary = hostProgressSummaryOf(entry.digest, 'zh')
         const writtenOk = history.append({
           sessionId,
@@ -345,7 +366,27 @@ export function createProgressWatch({ history, config, log = () => {} }) {
           host: true,
           at: now,
         })
-        if (writtenOk) written += 1
+        if (writtenOk) {
+          written += 1
+          trace({
+            kind: 'progress',
+            event: 'done',
+            sessionId,
+            turn: state.turn,
+            step: Number(state.steps) || 0,
+            text: summary,
+            detail: `Host 兜底（页面不在前台）· 第 ${entry.bucket} 档 · ${(entry.digest.actions || []).map((verb) => VERB_LABELS[verb] || VERB_LABELS.other).join('；')}`,
+          })
+        } else {
+          trace({
+            kind: 'progress',
+            event: 'error',
+            sessionId,
+            turn: state.turn,
+            step: Number(state.steps) || 0,
+            text: 'Host 兜底写入失败（历史里已有同一条？）',
+          })
+        }
       } catch (error) {
         log('[wdx-relief] progress watch sweep failed', error)
       }

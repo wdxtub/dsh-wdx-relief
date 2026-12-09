@@ -1,7 +1,7 @@
 /**
  * dsh-wdx-relief — Host 入口。
  *
- * 七件事：
+ * 九件事：
  * 1. 注册认证路由 `POST /api/wdx-relief/predict`，按会话日志生成「下一句输入」；
  * 2. 注册认证路由 `POST /api/wdx-relief/recap`，按最近一轮生成「现在到哪」；
  * 3. 注册认证路由 `POST /api/wdx-relief/recaps` 读取某会话生成过的回顾历史；
@@ -9,21 +9,42 @@
  * 4. 注册认证路由 `POST /api/wdx-relief/btw`，回答右侧面板里的旁问；
  * 5. 把所有设置暴露成 volatile Config，供设置页读写并即时生效；
  * 6. 注册 `wdx-relief:reply-style` system prompt section，把回复风格编译成短指令；
- * 7. 挂载工具调用泄漏守卫：调用被写成正文、turn 静默结束时当场检测并在同一轮内纠正重发。
+ * 7. 挂载工具调用泄漏守卫：调用被写成正文、turn 静默结束时当场检测并在同一轮内纠正重发；
+ * 8. 顾问模式：主模型每走 N 步，顾问模型只读一次对话快照并给一段短建议，
+ *    建议作为运行时上下文写进会话，下一步主模型就能读到；
+ * 9. 注册 `POST /api/wdx-relief/trace`：摘要、进度、顾问审阅每次触发 / 跳过 / 失败
+ *    都记一条，供右侧面板的「日志」Tab 排查「为什么没出现」。
  *
  * 预测、回顾、进度摘要和旁问都走 ctx.llm，不写 session log、不触发 agent loop；
  * 回顾的模型调用直接从服务流式读取，不 append 消息、不注入上下文，
- * 因此输入框上方那一行永远不会进入模型上下文。
+ * 因此输入框上方那一行永远不会进入模型上下文。顾问审阅是唯一的例外：
+ * 它的建议必须进入主模型上下文，否则审阅没有意义。
  */
 import Schema from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import {
+  ADVISOR_MODES,
+  DEFAULT_ADVISOR_INTERVAL,
+  ADVISOR_GUARD_STEPS,
+  ADVISOR_GUARD_REPEAT,
+  adviceFingerprint,
+  advisorMatchesMain,
+  clampAdvisorInterval,
+  completedSteps,
+  buildAdvisorContextMessage,
+  createAdvisorReviewer,
+  isReviewDue,
+  looksChinese,
+  stepsSinceReview,
+} from './src/advisor.js'
+import { createAdvisorPrefs } from './src/advisorPrefs.js'
 import { createBtwService } from './src/btw.js'
 import { createPredictionService } from './src/prediction.js'
-import { buildRecap, countUserTurns, createRecapService, resolveModelCandidates } from './src/recap.js'
+import { buildRecap, countUserTurns, createRecapService } from './src/recap.js'
 import { createRecapHistory } from './src/recapHistory.js'
 import { createProgressWatch, WATCH_TICK_MS } from './src/progressWatch.js'
-import { createRecapPrefs } from './src/recapPrefs.js'
+import { createTrace } from './src/trace.js'
 import { installToolCallRepair } from './src/toolCallRepair.js'
 import { STYLE_VALUES, VERBOSITY_VALUES, buildStylePrompt } from './src/style.js'
 
@@ -37,7 +58,8 @@ export const RECAP_PATH = '/api/wdx-relief/recap'
 export const RECAPS_PATH = '/api/wdx-relief/recaps'
 export const PROGRESS_PATH = '/api/wdx-relief/progress'
 export const BTW_PATH = '/api/wdx-relief/btw'
-export const RECAP_MODELS_PATH = '/api/wdx-relief/recap-models'
+export const ADVISOR_PATH = '/api/wdx-relief/advisor'
+export const TRACE_PATH = '/api/wdx-relief/trace'
 
 export const Config = Schema.object({
   enabled: Schema.boolean()
@@ -64,18 +86,32 @@ export const Config = Schema.object({
     .default(600)
     .volatile()
     .description('一轮运行中多久没给用户回复后开始记录一条进度，之后每隔这么久再记一条；默认 600 秒 = 10 分钟'),
+  advisor: Schema.boolean()
+    .default(false)
+    .volatile()
+    .description('顾问模式（Beta）：主模型干活，更强的顾问模型每走 N 步只读审阅一次并给建议；建议会进入主模型上下文'),
+  advisorMode: Schema.union(ADVISOR_MODES)
+    .default('periodic')
+    .volatile()
+    .description('顾问介入方式：定期审阅（periodic）'),
+  advisorInterval: Schema.number()
+    .default(DEFAULT_ADVISOR_INTERVAL)
+    .volatile()
+    .description('主模型每走多少步顾问审阅一次（1–100，默认 10）'),
   pendingTurns: Schema.number()
     .default(3)
     .volatile()
     .description('「会话回顾」里把最近几轮标成待跟进（1–20，默认 3）'),
+  /** 已移除的「摘要与进度模型」选择；摘要现在直接用当前会话模型。保留字段只为旧配置能继续通过校验。 */
   recapModel: Schema.string()
     .default('')
     .volatile()
-    .description('摘要与进度的模型（provider/model），设置页用下拉选择。留空时取模型目录第一个；失败时按备选链再试，最后退回本地摘要，不自动换模型'),
+    .description('（已移除）摘要与进度模型选择，保留仅为兼容旧配置'),
+  /** 已移除的备选模型链，同上。 */
   recapModelChain: Schema.string()
     .default('')
     .volatile()
-    .description('摘要模型链（可选）：首选失败时按顺序再试这些 provider/model'),
+    .description('（已移除）摘要模型备选链，保留仅为兼容旧配置'),
   /** 已移除的「项目模型锁」开关；保留字段只为旧 profile 的配置能继续通过校验。 */
   modelLock: Schema.boolean()
     .default(true)
@@ -86,10 +122,10 @@ export const Config = Schema.object({
     .default('LOCAL')
     .volatile()
     .description('（已移除）旧版锁标签文字，保留仅为兼容旧配置'),
-  defaultTab: Schema.union(['untouched', 'recaps', 'btw'])
+  defaultTab: Schema.union(['untouched', 'recaps', 'btw', 'trace'])
     .default('recaps')
     .volatile()
-    .description('右侧 WDX Relief 面板第一次打开时默认显示哪个 Tab：会话回顾 / 旁问'),
+    .description('右侧 WDX Relief 面板第一次打开时默认显示哪个 Tab：会话回顾 / 旁问 / 日志'),
   /** 已移除的跨会话待跟进开关；保留字段只为旧 profile 的配置能继续通过校验。 */
   today: Schema.boolean()
     .default(true)
@@ -145,11 +181,18 @@ export const Config = Schema.object({
 export const STYLE_SECTION_ORDER = 10300
 
 function jsonResponse(status, payload) {
-  return new Response(JSON.stringify(payload), {
+  const body = JSON.stringify(payload)
+  const bytes = typeof TextEncoder !== 'undefined'
+    ? new TextEncoder().encode(body).byteLength
+    : Buffer.byteLength(body)
+  return new Response(body, {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      // 定长响应：webview 对 chunked 编码的响应偶发中断
+      // （ERR_INCOMPLETE_CHUNKED_ENCODING），content-length 已知就直发。
+      'content-length': String(bytes),
     },
   })
 }
@@ -292,42 +335,118 @@ export function apply(ctx, config) {
     turnAtSeq,
   })
 
-  const recapPrefs = createRecapPrefs({
-    file: join(dshHome, 'wdx-relief', 'recap-model.json'),
+  const advisorPrefs = createAdvisorPrefs({
+    file: join(dshHome, 'wdx-relief', 'advisor.json'),
     log,
   })
 
   /**
-   * 摘要/进度实际用的模型配置：本地偏好优先，没写过才退回插件 Config。
-   * 返回 { preferred, chain, source }，source 只用于展示。
+   * 顾问模式当前生效的设置。每次调用现读 volatile Config + 本地模型偏好，
+   * 设置页和模型选择器改完立即生效，不用重启。
    */
-  const recapModelSettings = () => {
-    const local = recapPrefs.get()
-    if (local !== null) {
-      return {
-        preferred: local.model,
-        chain: local.chain,
-        source: 'local',
+  const advisorSettings = () => {
+    const local = advisorPrefs.get()
+    const mode = readVolatile(config, 'advisorMode')
+    const localEnabled = local && typeof local.enabled === 'boolean' ? local.enabled : null
+    return {
+      // 本地开关优先：设置页按一下就写盘生效，不依赖表单保存；没写过才看 Config。
+      enabled: localEnabled !== null ? localEnabled : readVolatile(config, 'advisor') === true,
+      mode: ADVISOR_MODES.includes(mode) ? mode : 'periodic',
+      interval: clampAdvisorInterval(readVolatile(config, 'advisorInterval')),
+      provider: local ? local.provider : '',
+      model: local ? local.model : '',
+    }
+  }
+
+  const advisorReviewer = createAdvisorReviewer({
+    llm: () => ctx.get('llm'),
+    log,
+  })
+
+  /**
+   * 摘要和进度用「当前会话模型」：这条会话此刻用的那个模型，而不是另选一个。
+   * 会话还没起 agent 时退回部署默认模型；两者都没有就退回本地摘要。
+   */
+  const modelForSession = (sessionId) => {
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      try {
+        const agent = ctx.get('agents')?.get?.(sessionId)
+        const current = agent && agent.model && typeof agent.model.current === 'function'
+          ? agent.model.current()
+          : null
+        if (current && typeof current.provider === 'string' && current.provider !== ''
+          && typeof current.model === 'string' && current.model !== '') return current
+      } catch {
+        /* 拿不到会话模型就退回默认模型 */
       }
     }
-    return {
-      preferred: String(readVolatile(config, 'recapModel') ?? '').trim(),
-      chain: String(readVolatile(config, 'recapModelChain') ?? '').trim(),
-      source: 'config',
-    }
+    return defaultSelection()
   }
 
   // 页面不在前台（窗口被遮挡、App Nap、整页关掉）时客户端发不出 /progress，
   // 那一整段时间在「会话回顾」里就是空白。这里让 Host 自己看会话事件补一条本地进度：
   // 客户端先写、Host 晚 2 分钟才补，去重键和路由完全一致。
-  const progressWatch = createProgressWatch({ history: recapHistory, config, log })
+  // 「日志」Tab 的记录：摘要、进度、顾问审阅每次触发 / 跳过 / 失败都留一条，
+  // 纯内存环形缓冲，面板按会话读。
+  const trace = createTrace()
+  const recordTrace = (entry) => {
+    try {
+      return trace.record(entry)
+    } catch {
+      /* 诊断记录失败不影响主流程 */
+    }
+    return null
+  }
+
+  /** 每步都会走到、但答案不变的记录（例如「没选顾问模型」）按 key 限流。 */
+  const traceThrottle = new Map()
+  const recordTraceThrottled = (key, entry, everyMs = 300000) => {
+    const at = Date.now()
+    if (at - (traceThrottle.get(key) || 0) < everyMs) return null
+    traceThrottle.set(key, at)
+    return recordTrace(entry)
+  }
+
+  /**
+   * 把一次摘要结果记进「日志」：结论（写成了 / 跳过 / 模型失败）+ 模型 + 正文开头。
+   * 面板上「摘要没出现」时，看这条就知道是没触发、还是触发后被跳过了。
+   */
+  function recordRecapTrace(source, sessionId, turn, result) {
+    const disabled = Boolean(result && result.disabled)
+    const skipped = result && typeof result.skipped === 'string' ? result.skipped : ''
+    const cached = Boolean(result && result.cached)
+    const degraded = Boolean(result && result.degraded)
+    const summary = result && result.recap && typeof result.recap.summary === 'string' ? result.recap.summary : ''
+    const details = [`来源 · ${source}`]
+    if (disabled) details.push('语义摘要已关闭')
+    if (skipped === 'min-turns') details.push('还没到最少轮次')
+    else if (skipped === 'cooldown') details.push('冷却中，沿用上一条')
+    else if (cached) details.push('命中缓存（没有重复调模型）')
+    if (degraded) details.push('模型不可用，已用本地兜底')
+    else if (result && typeof result.model === 'string' && result.model !== '') details.push(result.model)
+    recordTrace({
+      kind: 'recap',
+      event: disabled || skipped !== '' || cached ? 'skip' : 'done',
+      sessionId,
+      turn,
+      text: summary === '' ? '这一轮没有写出摘要' : summary,
+      detail: details.join(' · '),
+      model: result && typeof result.model === 'string' ? result.model : '',
+    })
+  }
+
+  const progressWatch = createProgressWatch({
+    history: recapHistory,
+    config,
+    log,
+    trace: (item) => recordTrace({ ...item, kind: 'progress' }),
+  })
 
   const recapService = createRecapService({
     config,
     sessions: ctx.sessions,
     llm: () => ctx.get('llm'),
-    defaultSelection,
-    modelSettings: recapModelSettings,
+    modelForSession,
     history: recapHistory,
     log,
   })
@@ -352,8 +471,18 @@ export function apply(ctx, config) {
       const turn = eventTurn > 0 ? eventTurn : countUserTurns(messages)
       const recap = buildRecap(messages)
       if (turn < 1 || recap === null) return
-      recapService.recapCaptured(sessionId, { turn, recap }).catch((error) => {
+      recapService.recapCaptured(sessionId, { turn, recap }).then((result) => {
+        recordRecapTrace('Host 兜底（面板不在前台）', sessionId, turn, result)
+      }).catch((error) => {
         log('host recap fallback failed', error)
+        recordTrace({
+          kind: 'recap',
+          event: 'error',
+          sessionId,
+          turn,
+          text: 'Host 兜底摘要失败',
+          detail: error && error.message ? String(error.message).slice(0, 300) : String(error),
+        })
       })
     } catch (error) {
       log('host recap fallback failed', error)
@@ -428,83 +557,370 @@ export function apply(ctx, config) {
     return groups
   }
 
-  const recapModelPlan = async (groups) => {
-    const flat = []
-    for (const group of groups) {
-      for (const entry of group.models) flat.push({ provider: group.id, model: entry.id, name: entry.name })
+  /** 顾问模型目录缓存：只用于把 provider/model 显示成人看的名字。 */
+  let advisorCatalog = { at: 0, names: new Map() }
+  const rememberAdvisorCatalog = (groups) => {
+    const names = new Map()
+    for (const group of groups ?? []) {
+      for (const entry of group.models ?? []) names.set(`${group.id}\u0000${entry.id}`, entry.name)
     }
-    const effective = recapModelSettings()
-    const preferred = effective.preferred
-    const chainValue = effective.chain
-    const candidates = await resolveModelCandidates({
-      llm: ctx.get('llm'),
-      defaultSelection,
-      chain: chainValue,
-      preferred,
-      withSources: true,
-      catalog: flat,
-    })
-    const lookup = new Map()
-    for (const entry of flat) lookup.set(`${entry.provider}\u0000${entry.model}`, entry)
-    return candidates.map((candidate) => {
-      const hit = lookup.get(`${candidate.provider}\u0000${candidate.model}`)
-      const group = groups.find((entry) => entry.id === candidate.provider)
-      return {
-        provider: candidate.provider,
-        providerName: group ? group.name : candidate.provider,
-        model: candidate.model,
-        name: hit ? hit.name : candidate.model,
-        source: candidate.source,
+    advisorCatalog = { at: Date.now(), names }
+  }
+  const refreshAdvisorCatalog = async () => {
+    try {
+      rememberAdvisorCatalog(await readModelGroups())
+    } catch (error) {
+      advisorCatalog = { at: Date.now(), names: advisorCatalog.names }
+      log('advisor catalog refresh failed', error)
+    }
+  }
+  const advisorModelLabel = (provider, model) => advisorCatalog.names.get(`${provider}\u0000${model}`) || model
+  /** 模型显示名（没有就空串）；审阅跳过判断要靠它识别被网关改写 id 的 DeepSeek。 */
+  const advisorModelName = (provider, model) => advisorCatalog.names.get(`${provider}\u0000${model}`) || ''
+
+  /**
+   * 顾问模型路由：目录 + 当前选择；`set` 立即写本地偏好并生效，
+   * `reset` 清空选择（等同选择浮层里的「不用顾问」）。
+   *
+   * 目录按「主模型」过滤：和主模型相同的模型、以及主模型已经是 DeepSeek 时的
+   * 其它 DeepSeek 模型都不列进候选——同一模型审阅同一模型没有新视角，只是多一次
+   * 调用和等待。已选模型仍按完整目录解析（返回 selected），不会因为过滤而丢掉。
+   * 主模型取这条会话当前的模型；没有会话（设置页）时退回默认模型。
+   */
+  const advisorPayload = async (body, sessionId) => {
+    const action = body && typeof body.action === 'string' ? body.action : 'catalog'
+    if (action === 'set') {
+      const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
+      const model = typeof body.model === 'string' ? body.model.trim() : ''
+      advisorPrefs.set(provider === '' || model === '' ? { provider: '', model: '' } : { provider, model })
+    } else if (action === 'enable') {
+      if (typeof body.enabled === 'boolean') advisorPrefs.setEnabled(body.enabled)
+    } else if (action === 'reset') {
+      advisorPrefs.clear()
+    }
+    const allGroups = await readModelGroups()
+    rememberAdvisorCatalog(allGroups)
+    const main = modelForSession(sessionId)
+    // 主模型的显示名用来判断 DeepSeek 系（有些网关的模型 id 不带 deepseek）。
+    // provider 偶尔和目录分组对不上，再按模型 id 兜底找一次名字。
+    let mainName = main ? (advisorCatalog.names.get(`${main.provider}\u0000${main.model}`) || '') : ''
+    if (main && mainName === '') {
+      for (const group of allGroups) {
+        const entry = group.models.find((item) => item.id === main.model)
+        if (entry) { mainName = entry.name; break }
       }
-    })
+    }
+    const mainInfo = main ? { provider: main.provider, model: main.model, name: mainName } : null
+    let excluded = 0
+    const groups = allGroups
+      .map((group) => ({
+        ...group,
+        models: group.models.filter((entry) => {
+          if (!advisorMatchesMain({ provider: group.id, model: entry.id, name: entry.name }, mainInfo)) return true
+          excluded += 1
+          return false
+        }),
+      }))
+      .filter((group) => group.models.length > 0)
+    const local = advisorPrefs.get()
+    const provider = local ? local.provider : ''
+    const model = local ? local.model : ''
+    let selected = null
+    if (provider !== '' && model !== '') {
+      const group = allGroups.find((entry) => entry.id === provider)
+      const match = group ? group.models.find((entry) => entry.id === model) : undefined
+      selected = {
+        provider,
+        providerName: group ? group.name : provider,
+        model,
+        name: match ? match.name : model,
+        sameAsMain: advisorMatchesMain({ provider, model, name: match ? match.name : '' }, mainInfo),
+      }
+    }
+    const settings = advisorSettings()
+    return {
+      groups,
+      selected,
+      excluded,
+      main: main ? { provider: main.provider, model: main.model } : null,
+      enabled: settings.enabled,
+      mode: settings.mode,
+      interval: settings.interval,
+      saved: local !== null,
+    }
+  }
+
+  // 每个会话的顾问步数：轮次换了就从头算；同一个 step 的重试不会重复审阅。
+  // concerns 记「关注点指纹 → 出现次数」，guard 是第 N 次重复建议立起的
+  // 重复调用守卫（只拦逐字重复的工具调用，见 tools/pre-execute）。
+  const advisorStates = new Map()
+
+  /** 工具调用签名：工具名 + 规范化参数。守卫只拦逐字重复，不做语义判断。 */
+  const callSignature = (exec) => {
+    const name = typeof exec.name === 'string' ? exec.name : ''
+    let args = ''
+    try {
+      args = JSON.stringify(exec.arguments ?? null)
+    } catch {
+      args = String(exec.arguments ?? '')
+    }
+    return `${name}\u0000${args}`
   }
 
   /**
-   * 摘要/进度模型路由。
-   *
-   * - `catalog`：模型目录 + 当前生效的模型/备选 + 解析出的实际顺序；
-   * - `set`：直接保存并立即生效（不需要走设置表单的「保存」）；
-   * - `reset`：清掉本地偏好，回到插件 Config 的缺省值；
-   * - 传 `model` / `chain` 时只做草稿预览，不落盘（兼容旧客户端）。
+   * 守卫拦截：顾问第 ADVISOR_GUARD_REPEAT 次指出同一个关注点后立起。
+   * 只拦这个会话里逐字重复的调用签名；新 turn、守卫到期或用户新输入
+   * 都会让它失效。拦截理由就是顾问的建议原文，主模型能读到为什么。
+   * 签名集合由 tools/post-execute 填：守卫立起之前执行过的调用才算「重复」。
    */
-  const recapModelsPayload = async (body) => {
-    const action = body && typeof body.action === 'string' ? body.action : 'catalog'
-    if (action === 'set') {
-      const model = typeof body.model === 'string' ? body.model : ''
-      const chain = typeof body.chain === 'string' ? body.chain : ''
-      recapPrefs.set({ model, chain })
-      // 换模型后丢掉当轮缓存，这样下一次请求会用新模型重新生成，而不是命中旧摘要。
-      recapService.clear()
-    } else if (action === 'reset') {
-      recapPrefs.clear()
-      recapService.clear()
-    }
-
-    const groups = await readModelGroups()
-    const effective = recapModelSettings()
-    const plan = await recapModelPlan(groups)
-    const selection = defaultSelection()
-    let defaultInfo = null
-    if (selection && typeof selection.provider === 'string' && typeof selection.model === 'string') {
-      const group = groups.find((entry) => entry.id === selection.provider)
-      const match = group ? group.models.find((entry) => entry.id === selection.model) : undefined
-      defaultInfo = {
-        provider: selection.provider,
-        providerName: group ? group.name : selection.provider,
-        model: selection.model,
-        name: match ? match.name : selection.model,
+  ctx.effect(() => ctx.on('tools/pre-execute', function advisorGuardPreExecute(exec, next) {
+    try {
+      for (const [sessionId, state] of advisorStates.entries()) {
+        const guard = state.guard
+        if (!guard) continue
+        if (guard.turn !== state.turn) continue
+        // guard.step 已是 completed steps；当前步数超过有效期就放行。
+        if ((state.lastStep ?? guard.step) >= guard.expiresAtStep) continue
+        const signature = callSignature(exec)
+        if (!guard.signatures.has(signature)) continue
+        return {
+          kind: 'deny',
+          reason: guard.advice,
+        }
       }
+    } catch {
+      /* degrade: fall through and let the call proceed */
     }
-    return {
-      groups,
-      default: defaultInfo,
-      preferred: effective.preferred,
-      chain: effective.chain,
-      saved: effective.source === 'local',
-      source: effective.source,
-      plan,
+    return next()
+  }), 'wdx-relief: advisor repeat-call guard')
+
+  /** 记录实际执行过的调用签名，供守卫判断「逐字重复」。 */
+  ctx.effect(() => ctx.on('tools/post-execute', function advisorGuardRecord(exec, result, next) {
+    try {
+      for (const state of advisorStates.values()) {
+        const guard = state.guard
+        if (!guard || guard.turn !== state.turn) continue
+        guard.signatures.add(callSignature(exec))
+      }
+    } catch {
+      /* degrade: recording failure must not break the call */
     }
-  }
+    return next()
+  }), 'wdx-relief: advisor repeat-call record')
+
+  /**
+   * 定期审阅：在每次模型请求之前检查「自上一条审阅走够 N 步了吗」。
+   * 到期就同步等顾问回答，再把建议作为 user/message 写进会话；
+   * pre-step 之后才装配上下文，所以这一步的请求就能读到建议。
+   *
+   * 任何失败都不影响主流程：捕获、记日志、等下一个间隔再试。
+   */
+  ctx.effect(() => ctx.on('agent/pre-step', async function advisorPreStep(payload, next) {
+    const decision = await next()
+    try {
+      const settings = advisorSettings()
+      if (!settings.enabled || settings.mode !== 'periodic') return decision
+      if (settings.provider === '' || settings.model === '') {
+        // 没选型号时每步都命不中；每 5 分钟最多留一条，够解释「为什么没审阅」。
+        const agentId = typeof payload.agent?.id === 'string' ? payload.agent.id : ''
+        const sessionKey = agentId !== '' ? agentId : (typeof payload.agent?.session?.id === 'string' ? payload.agent.session.id : '')
+        recordTraceThrottled(`advisor-no-model:${sessionKey}`, {
+          kind: 'advisor',
+          event: 'skip',
+          sessionId: sessionKey,
+          text: '顾问审阅没有触发：还没选顾问模型',
+          detail: '在模型菜单或设置页的「顾问模型」里选一个',
+        })
+        return decision
+      }
+      if (!decision || decision.kind !== 'enter') return decision
+      const agent = payload.agent
+      const session = agent && agent.session
+      const sessionId = typeof agent?.id === 'string'
+        ? agent.id
+        : (typeof session?.id === 'string' ? session.id : '')
+      // 这一步有新的用户/运行时输入时，先把输入交出去；审阅推迟到下一步，
+      // 免得建议插在用户刚说的话前面。用户在场，守卫也一起清掉。
+      if (Array.isArray(payload.messages) && payload.messages.length > 0) {
+        const state = sessionId === '' ? undefined : advisorStates.get(sessionId)
+        if (state) {
+          state.concerns = new Map()
+          state.guard = null
+        }
+        return decision
+      }
+      if (payload.signal && payload.signal.aborted) return decision
+      if (!session || typeof session.append !== 'function') return decision
+      if (sessionId === '') return decision
+      const header = session.header
+      if (header && header.origin === 'subagent') return decision
+      const turn = Number.isInteger(payload.turn) && payload.turn >= 1 ? payload.turn : 0
+      const step = Number.isInteger(payload.step) && payload.step >= 2 ? payload.step : 0
+      if (turn === 0 || step === 0) return decision
+
+      // 主模型和顾问是同一个（或同属 DeepSeek）时审阅没有新视角：不调模型，
+      // 只留一条限流日志说明为什么跳过。换掉主模型后会自动恢复。
+      const advisorSelection = {
+        provider: settings.provider,
+        model: settings.model,
+        name: advisorModelName(settings.provider, settings.model),
+      }
+      const mainSelectionRaw = payload.modelSelection || null
+      const mainSelection = mainSelectionRaw
+        ? { ...mainSelectionRaw, name: advisorModelName(mainSelectionRaw.provider, mainSelectionRaw.model) }
+        : null
+      if (advisorMatchesMain(advisorSelection, mainSelection)) {
+        const shown = mainSelectionRaw || {}
+        recordTraceThrottled(`advisor-same-main:${sessionId}`, {
+          kind: 'advisor',
+          event: 'skip',
+          sessionId,
+          turn,
+          step,
+          text: '顾问和主模型是同一个模型，跳过审阅',
+          detail: `主模型 ${shown.provider || '?'}/${shown.model || '?'} · 顾问 ${settings.provider}/${settings.model}；换一个别的模型再选`,
+        })
+        return decision
+      }
+
+      let state = advisorStates.get(sessionId)
+      if (state === undefined || state.turn !== turn) {
+        // 新 turn：关注点计数和守卫全部清零，用户的新输入就是新的开始。
+        state = { turn, lastStep: 0, reviewing: false, concerns: new Map(), guard: null, traceKey: '' }
+        advisorStates.set(sessionId, state)
+        recordTrace({
+          kind: 'advisor',
+          event: 'ready',
+          sessionId,
+          turn,
+          step,
+          text: `第 ${turn} 轮开始：主模型每走 ${settings.interval} 步审一次，这一步是第 ${step} 步`,
+          detail: `首个审阅在第 ${settings.interval + 1} 步 · ${settings.provider}/${settings.model}`,
+          model: advisorModelLabel(settings.provider, settings.model),
+        })
+      }
+      if (state.reviewing) return decision
+      if (!isReviewDue(step, state.lastStep, settings.interval)) {
+        // 每一步都记一条会把日志刷满：只在「下一个到期步」变化时留一条，
+        // 读起来就是「还差几步、下一次在第几步」。
+        const nextDueStep = state.lastStep + settings.interval + 1
+        const key = `wait:${turn}:${nextDueStep}`
+        if (state.traceKey !== key) {
+          state.traceKey = key
+          recordTrace({
+            kind: 'advisor',
+            event: 'wait',
+            sessionId,
+            turn,
+            step,
+            text: `还没到审阅步：这一步是第 ${step} 步，下一次在第 ${nextDueStep} 步`,
+            detail: `上次审阅完成到第 ${state.lastStep} 步 · 间隔 ${settings.interval} 步`,
+          })
+        }
+        return decision
+      }
+
+      const steps = stepsSinceReview(step, state.lastStep)
+      state.reviewing = true
+      // 先记账再调用：失败、超时或取消都不在每一步重试，等下一个间隔。
+      state.lastStep = completedSteps(step)
+      try {
+        const result = await advisorReviewer.review({
+          session,
+          provider: settings.provider,
+          model: settings.model,
+          turn,
+          step,
+          steps,
+          signal: payload.signal,
+        })
+        if (result.advice !== '') {
+          const fingerprint = adviceFingerprint(result.advice)
+          const count = fingerprint === '' ? 0 : (state.concerns.get(fingerprint) ?? 0) + 1
+          if (fingerprint !== '') state.concerns.set(fingerprint, count)
+          const repeat = count >= ADVISOR_GUARD_REPEAT
+          const message = buildAdvisorContextMessage(result.advice, {
+            zh: looksChinese(result.advice),
+            repeat,
+            count,
+          })
+          session.append('user/message', message, { surfaceOp: 'append' })
+          // 第 N 次重复建议：立守卫，接下来 ADVISOR_GUARD_STEPS 步里
+          // 逐字重复的调用会被 tools/pre-execute 拦下。
+          if (repeat && fingerprint !== '') {
+            state.guard = {
+              fingerprint,
+              advice: result.advice,
+              turn,
+              step: completedSteps(step),
+              expiresAtStep: completedSteps(step) + ADVISOR_GUARD_STEPS,
+              signatures: new Set(),
+            }
+          }
+          recapHistory.append({
+            sessionId,
+            seq: session.seq,
+            kind: 'advisor',
+            turn,
+            step: completedSteps(step),
+            steps,
+            provider: settings.provider,
+            model: settings.model,
+            modelName: advisorModelLabel(settings.provider, settings.model),
+            summary: result.advice,
+            at: Date.now(),
+            durationMs: result.durationMs,
+          })
+          recordTrace({
+            kind: 'advisor',
+            event: 'done',
+            sessionId,
+            turn,
+            step,
+            text: result.advice,
+            detail: `距上次审阅 ${steps} 步 · 建议 ${result.advice.length} 字 · 已写进会话`,
+            model: advisorModelLabel(settings.provider, settings.model),
+            durationMs: result.durationMs,
+          })
+          if (Date.now() - advisorCatalog.at > 300000) void refreshAdvisorCatalog()
+        } else {
+          recordTrace({
+            kind: 'advisor',
+            event: 'skip',
+            sessionId,
+            turn,
+            step,
+            text: '顾问审阅完成：没有意见（不写进会话，也不算一条审阅记录）',
+            detail: `距上次审阅 ${steps} 步`,
+            model: advisorModelLabel(settings.provider, settings.model),
+            durationMs: result.durationMs,
+          })
+        }
+      } catch (error) {
+        if (!(payload.signal && payload.signal.aborted)) {
+          log('advisor review failed', error)
+          recordTrace({
+            kind: 'advisor',
+            event: 'error',
+            sessionId,
+            turn,
+            step,
+            text: '顾问审阅失败（等下一个间隔再试）',
+            detail: [
+              error && typeof error.code === 'string' ? error.code : '',
+              error && error.message ? String(error.message).slice(0, 240) : String(error),
+            ].filter((part) => part !== '').join(' · '),
+            model: advisorModelLabel(settings.provider, settings.model),
+          })
+        }
+      } finally {
+        state.reviewing = false
+      }
+    } catch (error) {
+      log('advisor review failed', error)
+    }
+    return decision
+  }), 'wdx-relief: advisor periodic review')
 
   ctx.inject(['systemPrompt'], (scope) => {
     console.log('[wdx-relief] 回复风格 prompt section 已注册')
@@ -527,7 +943,24 @@ export function apply(ctx, config) {
       path: RECAP_PATH,
       methods: ['POST'],
       requestBody: 'buffered',
-      fetch: (request) => handleRequest(request, (sessionId, signal, body) => recapService.recap(sessionId, signal, body.turn)),
+      fetch: (request) => handleRequest(request, async (sessionId, signal, body) => {
+        const requestedTurn = Number(body && body.turn)
+        try {
+          const result = await recapService.recap(sessionId, signal, body.turn)
+          recordRecapTrace('客户端请求', sessionId, Number(result && result.turn) || (Number.isInteger(requestedTurn) ? requestedTurn : 0), result)
+          return result
+        } catch (error) {
+          recordTrace({
+            kind: 'recap',
+            event: 'error',
+            sessionId,
+            turn: Number.isInteger(requestedTurn) ? requestedTurn : 0,
+            text: '摘要请求失败',
+            detail: error && error.message ? String(error.message).slice(0, 300) : String(error),
+          })
+          throw error
+        }
+      }),
     })
     const disposeRecaps = ctx.connection.fetch.register({
       path: RECAPS_PATH,
@@ -538,13 +971,6 @@ export function apply(ctx, config) {
           const error = new Error('sessionId is required')
           error.code = 'invalid-params'
           throw error
-        }
-        if (body.clear === true) {
-          // 清空历史时也丢掉内存里的当轮摘要；否则当前轮会继续命中缓存，
-          // 输入框上仍显示旧摘要，却不会重新写入刚被清空的列表。
-          recapService.clear(sessionId)
-          recapHistory.clear(sessionId)
-          return { items: [] }
         }
         return { items: recapHistory.list(sessionId) }
       }),
@@ -592,7 +1018,18 @@ export function apply(ctx, config) {
           && item.turn === turn
           && (item.anchor || 0) === anchor
           && item.bucket === bucket)
-        if (duplicate) return { appended: false }
+        if (duplicate) {
+          recordTrace({
+            kind: 'progress',
+            event: 'skip',
+            sessionId,
+            turn,
+            step: Number(entry.steps) || 0,
+            text: '这一档已经有记录，不再重复写',
+            detail: `客户端请求 · 第 ${bucket} 档`,
+          })
+          return { appended: false }
+        }
         // 记录时间按「收到这一档的时刻」算。模型生成可能慢几十秒，用生成完成时间
         // 会让面板上的两条进度看起来更挤，也会让组头「用时」偏长。
         const capturedAt = Date.now()
@@ -601,31 +1038,46 @@ export function apply(ctx, config) {
         const generated = entry.digest && typeof entry.digest === 'object'
           ? await recapService.summarizeProgress(sessionId, entry, request.signal).catch(() => null)
           : null
-        return {
-          appended: recapHistory.append({
-            sessionId,
-            seq: session.seq,
-            kind: 'progress',
-            turn,
-            bucket,
-            anchor,
-            jobId,
-            jobName,
-            jobGoal: entry.digest && typeof entry.digest.goal === 'string' ? entry.digest.goal.slice(0, 200) : '',
-            status: entry.status === 'running' ? 'running' : 'stalled',
-            summary: generated !== null ? generated.summary : summary,
-            activity: typeof entry.activity === 'string' ? entry.activity.slice(0, 300) : '',
-            elapsedMs: Number(entry.elapsedMs) || 0,
-            silenceMs: Number(entry.silenceMs) || 0,
-            steps: Number(entry.steps) || 0,
-            windowMs: Number(entry.windowMs) || 0,
-            windowFromMs: Number(entry.windowFromMs) || 0,
-            windowToMs: Number(entry.windowToMs) || 0,
-            turnStartedAt: Number(entry.turnStartedAt) || 0,
-            generated: generated !== null,
-            at: capturedAt,
-          }),
-        }
+        const finalSummary = generated !== null ? generated.summary : summary
+        const appended = recapHistory.append({
+          sessionId,
+          seq: session.seq,
+          kind: 'progress',
+          turn,
+          bucket,
+          anchor,
+          jobId,
+          jobName,
+          jobGoal: entry.digest && typeof entry.digest.goal === 'string' ? entry.digest.goal.slice(0, 200) : '',
+          status: entry.status === 'running' ? 'running' : 'stalled',
+          summary: finalSummary,
+          activity: typeof entry.activity === 'string' ? entry.activity.slice(0, 300) : '',
+          elapsedMs: Number(entry.elapsedMs) || 0,
+          silenceMs: Number(entry.silenceMs) || 0,
+          steps: Number(entry.steps) || 0,
+          windowMs: Number(entry.windowMs) || 0,
+          windowFromMs: Number(entry.windowFromMs) || 0,
+          windowToMs: Number(entry.windowToMs) || 0,
+          turnStartedAt: Number(entry.turnStartedAt) || 0,
+          generated: generated !== null,
+          at: capturedAt,
+        })
+        recordTrace({
+          kind: 'progress',
+          event: appended ? 'done' : 'skip',
+          sessionId,
+          turn,
+          step: Number(entry.steps) || 0,
+          text: finalSummary,
+          detail: [
+            '客户端请求',
+            `第 ${bucket} 档`,
+            generated !== null ? '模型改写' : '用客户端兜底文案',
+            jobName !== '' ? `后台任务 · ${jobName}` : '',
+          ].filter((part) => part !== '').join(' · '),
+          model: generated !== null && typeof generated.model === 'string' ? generated.model : '',
+        })
+        return { appended }
       }),
     })
     const disposeBtw = ctx.connection.fetch.register({
@@ -634,11 +1086,33 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: (request) => handleRequest(request, (sessionId, signal, body) => btwService.ask(sessionId, body.question, signal, { provider: body.provider, model: body.model })),
     })
-    const disposeRecapModels = ctx.connection.fetch.register({
-      path: RECAP_MODELS_PATH,
+    const disposeAdvisor = ctx.connection.fetch.register({
+      path: ADVISOR_PATH,
       methods: ['POST'],
       requestBody: 'buffered',
-      fetch: (request) => handleRequest(request, (sessionId, signal, body) => recapModelsPayload(body)),
+      fetch: (request) => handleRequest(request, (sessionId, signal, body) => advisorPayload(body, sessionId)),
+    })
+    // 「日志」Tab：摘要 / 进度 / 顾问审阅每次触发、跳过、失败都在这里读得到。
+    // clear 只清这一份内存记录，不动 recaps.json 里的历史。
+    const disposeTrace = ctx.connection.fetch.register({
+      path: TRACE_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: (request) => handleRequest(request, (sessionId, signal, body) => {
+        const clear = body && body.clear === true
+        if (clear) {
+          const removed = trace.clear({ sessionId: typeof sessionId === 'string' ? sessionId : '' })
+          return { items: [], removed }
+        }
+        const limit = Number(body && body.limit)
+        return {
+          items: trace.list({
+            sessionId: typeof sessionId === 'string' && sessionId !== '' ? sessionId : '',
+            limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 500) : undefined,
+          }),
+          total: trace.size(),
+        }
+      }),
     })
     return () => {
       void disposePredict()
@@ -646,8 +1120,9 @@ export function apply(ctx, config) {
       void disposeRecaps()
       void disposeProgress()
       void disposeBtw()
-      void disposeRecapModels()
+      void disposeAdvisor()
+      void disposeTrace()
     }
-  }, 'wdx-relief: prediction, recap, progress and btw routes')
-  console.log(`[wdx-relief] 路由已注册：${ROUTE_PATH}、${RECAP_PATH}、${RECAPS_PATH}、${PROGRESS_PATH}、${BTW_PATH}、${RECAP_MODELS_PATH}`)
+  }, 'wdx-relief: prediction, recap, progress, btw and advisor routes')
+  console.log(`[wdx-relief] 路由已注册：${ROUTE_PATH}、${RECAP_PATH}、${RECAPS_PATH}、${PROGRESS_PATH}、${BTW_PATH}、${ADVISOR_PATH}、${TRACE_PATH}`)
 }

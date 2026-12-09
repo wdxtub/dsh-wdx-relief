@@ -50,8 +50,6 @@ function config(values = {}) {
     recapCooldownTurns: values.cooldownTurns,
     recapSimilarityThreshold: values.similarityThreshold,
     recapMaxWords: values.maxWords,
-    recapModelChain: values.chain,
-    recapModel: values.model,
   }
   const result = {}
   for (const [name, value] of Object.entries(fields)) {
@@ -160,7 +158,7 @@ test('recap service caches by turn content and respects the toggle', async () =>
     config: config({ minTurns: 1, cooldownTurns: 1 }),
     sessions,
     llm: { stream: () => fakeStream('修测试，已修好') },
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   const first = await service.recap('s1')
   assert.equal(first.recap.kind, 'answered')
@@ -194,7 +192,7 @@ test('recapCaptured summarizes the captured turn even after the session moved on
         return fakeStream('第一轮的摘要')
       },
     },
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
 
   const captured = { turn: 1, recap: { kind: 'answered', user: '第一轮', assistant: '一', question: null } }
@@ -226,7 +224,7 @@ test('minTurns defers the first summary and cooldownTurns spaces updates', async
         return fakeStream('进度')
       },
     },
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
 
   const early = await service.recap('s1')
@@ -267,7 +265,7 @@ test('similarity gate keeps the displayed line across similar turns', async () =
     config: config({ minTurns: 1, cooldownTurns: 1, similarityThreshold: 0.7 }),
     sessions: { get: () => ({ seq: 1, deriveMessages: () => messages }) },
     llm: { stream: () => fakeStream(messages.length === 2 ? '修测试，已修好' : '修测试，已经修好') },
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
     history: { append: (entry) => { appended.push(entry); return true } },
   })
   const first = await service.recap('s1')
@@ -286,44 +284,32 @@ test('similarity gate keeps the displayed line across similar turns', async () =
   assert.equal(appended[1].user, '再确认')
 })
 
-test('model chain tries configured refs before the default', async () => {
-  const tried = []
-  const llm = {
-    listProviders: () => [{ id: 'p' }],
-    listModels: async () => [{ id: 'flash', name: 'Flash' }, { id: 'pro', name: 'Pro' }],
-    stream(options) {
-      tried.push(`${options.provider}/${options.model}`)
-      if (options.model === 'missing') return failingStream()
-      return fakeStream('便宜模型给的进度')
-    },
-  }
-  const result = await generateSummary({
+test('the ready selection is what gets summarized', async () => {
+  const calls = []
+  const llm = { stream(options) { calls.push(options); return fakeStream('当前模型给的摘要') } }
+  const generated = await generateSummary({
     llm,
-    defaultSelection: () => ({ provider: 'p', model: 'pro' }),
+    selection: { provider: 'p', model: 'pro' },
     recap: { user: '修测试', assistant: '已修好', question: null },
-    chain: 'p/missing, p/flash',
     maxWords: 40,
   })
-  assert.equal(result.text, '便宜模型给的进度')
-  assert.equal(result.model, 'flash')
-  assert.deepEqual(tried, ['p/missing', 'p/flash'])
+  assert.equal(generated.text, '当前模型给的摘要')
+  assert.deepEqual(calls, [{ ...calls[0], provider: 'p', model: 'pro' }])
+  assert.equal(calls.length, 1)
 })
 
-test('with nothing configured the first catalog model is the default', async () => {
-  const llm = {
-    listProviders: () => [{ id: 'openai' }, { id: 'deepseek' }],
-    listModels: async (provider) => provider === 'openai'
-      ? [{ id: 'gpt-pro', name: 'GPT Pro' }]
-      : [{ id: 'deepseek-v4-flash', name: 'Flash' }],
-  }
-  const plan = await resolveModelCandidates({
-    llm,
-    defaultSelection: () => ({ provider: 'openai', model: 'gpt-pro' }),
-    chain: '',
-    withSources: true,
+test('no selection means no model call and a local fallback', async () => {
+  let calls = 0
+  const service = createRecapService({
+    config: config({ minTurns: 1 }),
+    sessions: { get: () => ({ seq: 1, deriveMessages: () => [message('user', '测试挂了'), message('assistant', '已修好')] }) },
+    llm: { stream() { calls += 1; return fakeStream('不该出现') } },
+    modelForSession: () => null,
   })
-  // 没有「自动」：取目录里的第一个，且不再自动追加默认模型。
-  assert.deepEqual(plan, [{ provider: 'openai', model: 'gpt-pro', source: 'first' }])
+  const result = await service.recap('s1')
+  assert.equal(calls, 0)
+  assert.equal(result.degraded, true)
+  assert.match(result.recap.summary, /测试挂了/)
 })
 
 test('readRecapConfig clamps and defaults the advanced fields', () => {
@@ -333,8 +319,6 @@ test('readRecapConfig clamps and defaults the advanced fields', () => {
     cooldownTurns: 1,
     similarityThreshold: 0.9,
     maxWords: 40,
-    chain: '',
-    preferred: '',
   })
   assert.equal(readRecapConfig(config({ recap: false })).enabled, false)
 })
@@ -364,7 +348,7 @@ test('recap falls back to a short join when the model fails', async () => {
       }),
     },
     llm: { stream: () => (async function* () { throw new Error('boom') })() },
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   const result = await service.recap('s1')
   assert.match(result.recap.summary, /…/u)
@@ -385,7 +369,7 @@ test('degraded summaries are not cached and retried on the next turn', async () 
         return failingStream()
       },
     },
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
     history: { append: () => { throw new Error('degraded recaps must not enter history') } },
   })
 
@@ -427,7 +411,7 @@ test('generateSummary retries once when the model stops mid-sentence', async () 
   }
   const result = await generateSummary({
     llm,
-    defaultSelection: () => ({ provider: 'p', model: 'fast' }),
+    selection: { provider: 'p', model: 'fast' },
     recap: { user: '改名', assistant: '待确认', question: null },
     maxWords: 40,
   })
@@ -445,7 +429,7 @@ test('generateSummary fragments the sentence when retries also stop mid-way', as
   }
   const result = await generateSummary({
     llm,
-    defaultSelection: () => ({ provider: 'p', model: 'fast' }),
+    selection: { provider: 'p', model: 'fast' },
     recap: { user: '改名', assistant: '待确认', question: null },
     maxWords: 40,
   })
@@ -465,7 +449,7 @@ test('generateSummary retries a stream that never finishes once, then rejects', 
   }
   const result = await generateSummary({
     llm,
-    defaultSelection: () => ({ provider: 'p', model: 'fast' }),
+    selection: { provider: 'p', model: 'fast' },
     recap: { user: '改名', assistant: '待确认', question: null },
     maxWords: 40,
   })
@@ -491,7 +475,7 @@ test('a transient model failure is retried once before falling back', async () =
   }
   const result = await generateSummary({
     llm,
-    defaultSelection: () => ({ provider: 'p', model: 'fast' }),
+    selection: { provider: 'p', model: 'fast' },
     recap: { user: '修测试', assistant: '好了', question: null },
     maxWords: 40,
   })
@@ -511,7 +495,7 @@ test('an auth failure is not retried', async () => {
   }
   const result = await generateSummary({
     llm,
-    defaultSelection: () => ({ provider: 'p', model: 'fast' }),
+    selection: { provider: 'p', model: 'fast' },
     recap: { user: '修测试', assistant: '好了', question: null },
     maxWords: 40,
   })
@@ -536,7 +520,7 @@ test('defaults refresh the summary on every new turn', async () => {
         return fakeStream(calls === 1 ? '进度一' : '进度二')
       },
     },
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
 
   const first = await service.recap('s1')
@@ -583,7 +567,7 @@ test('summarizeProgress builds the interval prompt and uses the model text', asy
         return fakeStream('先确认刷新会覆盖哪些手工改动，再按时间窗整批迁移。')
       },
     }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
     history: { list: () => [], append: () => true },
   })
   const result = await service.summarizeProgress('s1', {
@@ -605,7 +589,7 @@ test('summarizeProgress respects the recap toggle and missing sessions', async (
     config: config({ recap: false }),
     sessions: { get: () => ({ seq: 1, deriveMessages: () => [] }) },
     llm: () => ({ stream: () => { calls += 1; return fakeStream('x') } }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   assert.equal(await disabled.summarizeProgress('s1', { turn: 1, bucket: 1, windowMs: 600000, digest: { reasoning: 'x' } }), null)
   assert.equal(calls, 0)
@@ -614,7 +598,7 @@ test('summarizeProgress respects the recap toggle and missing sessions', async (
     config: config(),
     sessions: { get: () => undefined },
     llm: () => ({ stream: () => { calls += 1; return fakeStream('x') } }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   assert.equal(await missing.summarizeProgress('s1', { turn: 1, bucket: 1, windowMs: 600000, digest: { reasoning: 'x' } }), null)
   assert.equal(calls, 0)
@@ -623,7 +607,7 @@ test('summarizeProgress respects the recap toggle and missing sessions', async (
     config: config(),
     sessions: { get: () => ({ seq: 1, deriveMessages: () => [] }) },
     llm: () => ({ stream: () => { calls += 1; return fakeStream('x') } }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   assert.equal(await empty.summarizeProgress('s1', { turn: 1, bucket: 1, windowMs: 600000, digest: { reasoning: '', actions: [], replies: '' } }), null)
   assert.equal(calls, 0)
@@ -654,7 +638,7 @@ test('summarizeProgress drops a command-shaped model answer and keeps the local 
     config: config(),
     sessions: { get: () => ({ seq: 1, deriveMessages: () => [message('user', '跑测试')] }) },
     llm: () => ({ stream: () => fakeStream('运行 npm test --watch 直到通过') }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   assert.equal(await service.summarizeProgress('s1', {
     turn: 1,
@@ -683,7 +667,7 @@ test('summarizeProgress drops a copied scratchpad or English output', async () =
     config: config(),
     sessions: { get: () => ({ seq: 1, deriveMessages: () => [message('user', '继续校准筛选')] }) },
     llm: () => ({ stream: () => { calls += 1; return fakeStream('Or use unzip XML. Simpler use pandas?') } }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   assert.equal(await service.summarizeProgress('s1', {
     turn: 2,
@@ -707,7 +691,7 @@ test('progress summaries include background jobs and can be built from job outpu
         return fakeStream('后台压测仍在跑，已扫完前 3 批。')
       },
     }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
     history: { list: () => [], append: () => true },
   })
   const result = await service.summarizeProgress('s1', {
@@ -768,7 +752,7 @@ test('progress summaries include background jobs and can be built from job outpu
     config: config(),
     sessions: { get: () => ({ seq: 1, deriveMessages: () => [] }) },
     llm: () => ({ stream: () => { emptyCalls += 1; return fakeStream('x') } }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   assert.equal(await empty.summarizeProgress('s1', {
     turn: 1,
@@ -794,7 +778,7 @@ test('auxiliary model calls pick the lowest reasoning effort and leave room for 
   }
   await generateSummary({
     llm,
-    defaultSelection: () => ({ provider: 'p', model: 'flash' }),
+    selection: { provider: 'p', model: 'flash' },
     recap: { user: '迁移', assistant: '已迁移', question: null },
     maxWords: 40,
   })
@@ -805,7 +789,7 @@ test('auxiliary model calls pick the lowest reasoning effort and leave room for 
   calls.length = 0
   const progress = await generateProgressSummary({
     llm,
-    defaultSelection: () => ({ provider: 'p', model: 'flash' }),
+    selection: { provider: 'p', model: 'flash' },
     progress: { goal: '迁移', fromMinute: 1, toMinute: 10, reasoning: '先改脚本再跑回归', actions: ['修改 a.js'] },
     lang: 'zh',
     maxWords: 80,
@@ -822,7 +806,7 @@ test('auxiliary model calls pick the lowest reasoning effort and leave room for 
   }
   await generateSummary({
     llm: plain,
-    defaultSelection: () => ({ provider: 'p', model: 'flash' }),
+    selection: { provider: 'p', model: 'flash' },
     recap: { user: '迁移', assistant: '已迁移', question: null },
     maxWords: 40,
   })
@@ -835,7 +819,7 @@ test('summarizeProgress uses the real window offsets for the prompt window', asy
     config: config(),
     sessions: { get: () => ({ seq: 1, deriveMessages: () => [message('user', '继续迁移')] }) },
     llm: () => ({ stream: (options) => { calls.push(options); return fakeStream('继续推进迁移并验证。') } }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   await service.summarizeProgress('s1', {
     turn: 3,
@@ -855,7 +839,7 @@ test('summarizeProgress keeps the cumulative window while pointing at the new in
     config: config(),
     sessions: { get: () => ({ seq: 1, deriveMessages: () => [message('user', '继续迁移')] }) },
     llm: () => ({ stream: (options) => { calls.push(options); return fakeStream('按时间窗推进迁移，已改完标签。') } }),
-    defaultSelection: () => ({ provider: 'p', model: 'm' }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   await service.summarizeProgress('s1', {
     turn: 2,
@@ -873,75 +857,13 @@ test('summarizeProgress keeps the cumulative window while pointing at the new in
 
 
 
-test('an explicit recap model replaces the automatic default fallback', async () => {
-  const plan = await resolveModelCandidates({
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    preferred: 'magpie-responses/n1-strata/gyro-gyro-m',
-  })
-  // 只有首选：不再自动追加默认模型，失败由调用方退回本地摘要。
-  assert.deepEqual(plan, [{ provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m' }])
-})
-
-test('an explicit recap model keeps explicitly configured fallbacks', async () => {
-  const plan = await resolveModelCandidates({
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    preferred: 'magpie-responses/n1-strata/gyro-gyro-m',
-    chain: 'magpie/glm-5.3-flash, local/backup',
-    withSources: true,
-  })
-  assert.deepEqual(plan, [
-    { provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m', source: 'preferred' },
-    { provider: 'magpie', model: 'glm-5.3-flash', source: 'chain' },
-    { provider: 'local', model: 'backup', source: 'chain' },
-  ])
-})
-
-
-test('an empty preferred model falls back to the first catalog entry only', async () => {
-  const plan = await resolveModelCandidates({
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    withSources: true,
-    catalog: [
-      { provider: 'a', model: 'glm-flash', name: 'GLM Flash' },
-      { provider: 'a', model: 'huge-pro', name: 'Huge Pro' },
-      { provider: 'b', model: 'mini-lite', name: 'Mini Lite' },
-    ],
-  })
-  assert.deepEqual(plan, [{ provider: 'a', model: 'glm-flash', source: 'first' }])
-})
-
-test('readRecapConfig trims the explicit recap model', () => {
-  assert.equal(readRecapConfig(config({ model: '  magpie-responses/n1-strata/gyro-gyro-m  ' })).preferred, 'magpie-responses/n1-strata/gyro-gyro-m')
-  assert.equal(readRecapConfig(config({})).preferred, '')
-})
-
-test('a preferred recap model never falls back to the default model', async () => {
-  const calls = []
-  const generated = await generateSummary({
-    llm: {
-      stream(options) {
-        calls.push(options)
-        return failingStream()
-      },
-    },
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    recap: { user: '整理笔记', assistant: '记好了' },
-    preferred: 'magpie-responses/n1-strata/gyro-gyro-m',
-    maxWords: 40,
-  })
-  assert.equal(generated, null)
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].provider, 'magpie-responses')
-})
-
-test('the recap service takes the live model choice over the config default', async () => {
+test('the recap service summarizes with the session\'s current model', async () => {
   const calls = []
   const service = createRecapService({
     config: config(),
     sessions: { get: () => ({ seq: 4, deriveMessages: () => [message('user', '整理笔记'), message('assistant', '记好了')] }) },
     llm: () => ({ stream: (options) => { calls.push(options); return fakeStream('本地摘要') } }),
-    defaultSelection: () => ({ provider: 'magpie', model: 'volc-tp/deepseek-v4.1-flash' }),
-    modelSettings: () => ({ preferred: 'magpie-responses/n1-strata/gyro-gyro-m', chain: '' }),
+    modelForSession: () => ({ provider: 'magpie-responses', model: 'n1-strata/gyro-gyro-m' }),
   })
   const result = await service.recap('s1', undefined, 1)
   assert.equal(result.model, 'magpie-responses/n1-strata/gyro-gyro-m')

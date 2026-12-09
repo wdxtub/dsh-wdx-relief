@@ -424,11 +424,5 @@ export function createPredictionService({ config, sessions, llm, defaultSelectio
         inflight.delete(key)
       }
     },
-
-    /** 测试 / 会话销毁时清理缓存。 */
-    clear(sessionId) {
-      if (sessionId === undefined) cache.clear()
-      else cache.delete(sessionId)
-    },
   }
 }

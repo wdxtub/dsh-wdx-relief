@@ -309,8 +309,6 @@ export function readRecapConfig(config) {
     cooldownTurns: positiveInt(read(config, 'recapCooldownTurns', DEFAULT_COOLDOWN_TURNS), DEFAULT_COOLDOWN_TURNS),
     similarityThreshold: unitRatio(read(config, 'recapSimilarityThreshold', DEFAULT_SIMILARITY_THRESHOLD), DEFAULT_SIMILARITY_THRESHOLD),
     maxWords: positiveInt(read(config, 'recapMaxWords', DEFAULT_MAX_WORDS), DEFAULT_MAX_WORDS),
-    chain: String(read(config, 'recapModelChain', '') ?? '').trim(),
-    preferred: String(read(config, 'recapModel', '') ?? '').trim(),
   }
 }
 
@@ -357,92 +355,17 @@ async function listCatalog(llm) {
 }
 
 /**
- * 模型选择链。这里没有「自动」：一定是一个明确选中的模型。
+ * 摘要/进度用「当前会话模型」：就是用户此刻在这条会话里用的那个模型。
+ * 没有可用选择时返回空，调用方直接退回本地摘要，不会偷偷换成别的模型。
  *
- * 顺序：
- * 1. `preferred`（设置里的「摘要与进度模型」）；没配时取模型目录里的第一个；
- * 2. `chain`（可选的失败后备选，按顺序）；
- * 3. 以上都没有时返回空，调用方直接退回本地摘要——不会偷偷换成默认模型。
- *
- * `withSources` 给设置页展示用，每个候选带上来源（preferred/first/chain/fallback）。
- *
- * @returns {Promise<Array<{provider: string, model: string, source?: string}>>}
+ * @returns {Array<{provider: string, model: string}>}
  */
-export async function resolveModelCandidates({
-  llm,
-  defaultSelection,
-  chain = '',
-  limit = 4,
-  preferred = '',
-  withSources = false,
-  catalog = null,
-}) {
-  const candidates = []
-  const seen = new Set()
-  const push = (provider, model, source) => {
-    if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') return
-    const key = `${provider}\u0000${model}`
-    if (seen.has(key)) return
-    seen.add(key)
-    candidates.push(withSources ? { provider, model, source } : { provider, model })
-  }
-
-  let defaultSelectionValue
-  try {
-    defaultSelectionValue = defaultSelection?.()
-  } catch {
-    defaultSelectionValue = undefined
-  }
-
-  const preferredRef = splitModelRef(preferred)
-  const configured = parseModelChain(chain)
-  const needsCatalog = (preferredRef !== undefined && preferredRef.provider === undefined)
-    || configured.some((item) => item.provider === undefined)
-    || preferredRef === undefined
-
-  let listed = null
-  const getCatalog = async () => {
-    if (Array.isArray(catalog)) return catalog
-    if (listed !== null) return listed
-    listed = await listCatalog(llm)
-    return listed
-  }
-
-  const resolveRef = async (item, source) => {
-    if (item.provider !== undefined) {
-      push(item.provider, item.model, source)
-      return
-    }
-    if (defaultSelectionValue && typeof defaultSelectionValue.provider === 'string') {
-      push(defaultSelectionValue.provider, item.model, source)
-    }
-    if (!needsCatalog) return
-    for (const entry of await getCatalog()) {
-      if (entry.model === item.model) push(entry.provider, entry.model, source)
-    }
-  }
-
-  if (preferredRef !== undefined) {
-    await resolveRef(preferredRef, 'preferred')
-  } else if (configured.length === 0) {
-    // 没有显式选择时的默认值：模型目录里的第一个。没有目录就返回空，
-    // 由调用方退回本地摘要，而不是换成默认模型。
-    const entries = await getCatalog()
-    const first = entries[0]
-    if (first) push(first.provider, first.model, 'first')
-  }
-  for (const item of configured) await resolveRef(item, 'chain')
-
-  // 目录完全读不出来时的退化路径：至少用部署的默认模型，保证摘要还能生成。
-  // 正常有目录时永远不会走到这里（一定先有 first 或显式选择）。
-  if (candidates.length === 0
-    && defaultSelectionValue
-    && typeof defaultSelectionValue.provider === 'string'
-    && typeof defaultSelectionValue.model === 'string') {
-    push(defaultSelectionValue.provider, defaultSelectionValue.model, 'fallback')
-  }
-
-  return candidates.slice(0, Math.max(1, limit))
+export function resolveModelCandidates({ selection } = {}) {
+  if (selection === null || typeof selection !== 'object') return []
+  const provider = typeof selection.provider === 'string' ? selection.provider.trim() : ''
+  const model = typeof selection.model === 'string' ? selection.model.trim() : ''
+  if (provider === '' || model === '') return []
+  return [{ provider, model }]
 }
 
 async function streamOnce({ service, candidate, system, prompt, maxWords, signal, timeoutMs, reasoningEffort = '' }) {
@@ -559,10 +482,10 @@ async function lowestReasoningEffort(service, candidate, signal) {
  * 按模型链尝试生成一段文字；全部失败返回 null，由调用方退回本地兜底。
  * @returns {Promise<{ text: string, provider: string, model: string }|null>}
  */
-async function generateWithChain({ llm, defaultSelection, chain, preferred = '', system, prompt, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, acceptSalvage = true, validate = null }) {
+async function generateWithChain({ llm, selection, system, prompt, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, acceptSalvage = true, validate = null }) {
   const service = typeof llm === 'function' ? llm() : llm
   if (!service || typeof service.stream !== 'function') return null
-  const candidates = await resolveModelCandidates({ llm: service, defaultSelection, chain, preferred })
+  const candidates = resolveModelCandidates({ selection })
   // 整条链共享 30 秒预算：单次最多 12 秒（推理模型偶尔会想久一点），
   // 失败时仍留得出重试或换下一个候选的时间。
   const deadline = Date.now() + 30000
@@ -614,12 +537,10 @@ async function generateWithChain({ llm, defaultSelection, chain, preferred = '',
  * 按链尝试生成摘要；全部失败返回 null，由调用方退回本地拼接。
  * @returns {Promise<{ text: string, provider: string, model: string }|null>}
  */
-export async function generateSummary({ llm, defaultSelection, recap, chain, preferred = '', maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {} }) {
+export async function generateSummary({ llm, selection, recap, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {} }) {
   return generateWithChain({
     llm,
-    defaultSelection,
-    chain,
-    preferred,
+    selection,
     system: buildSummarySystemPrompt(maxWords),
     prompt: buildSummaryPrompt(recap),
     maxWords,
@@ -742,12 +663,10 @@ export function usableProgressText(text, { lang = 'zh', reasoning = '' } = {}) {
   return true
 }
 
-export async function generateProgressSummary({ llm, defaultSelection, progress, chain, preferred = '', lang = 'zh', signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, maxWords = DEFAULT_PROGRESS_WORDS }) {
+export async function generateProgressSummary({ llm, selection, progress, lang = 'zh', signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, maxWords = DEFAULT_PROGRESS_WORDS }) {
   return generateWithChain({
     llm,
-    defaultSelection,
-    chain,
-    preferred,
+    selection,
     system: buildProgressSystemPrompt(maxWords, lang),
     prompt: buildProgressPrompt(progress, lang),
     maxWords,
@@ -790,28 +709,23 @@ function recapKey(turn, recap) {
   return [String(turn), recap.user ?? '', recap.assistant ?? '', recap.question ?? ''].join('\u0000')
 }
 
-export function createRecapService({ config, sessions, llm, defaultSelection, modelSettings = () => null, history, log = () => {} }) {
+export function createRecapService({ config, sessions, llm, modelForSession = () => null, history, log = () => {} }) {
   /** sessionId -> { key, turn, recap, generatedTurn, model } */
   const cache = new Map()
   const inFlight = new Map()
 
-  /**
-   * 生效的模型配置：本地偏好 / 插件 Config 由 Host 合并后传进来；
-   * 没传（测试或旧调用）时退回 `readRecapConfig`。
-   */
+  /** 生效的开关与阈值；模型不在这里选，直接用这条会话当前的模型。 */
   function effectiveSettings() {
-    const base = readRecapConfig(config)
-    let override = null
+    return readRecapConfig(config)
+  }
+
+  /** 当前会话模型；拿不到就返回 null，由调用方退回本地摘要。 */
+  function selectionOf(sessionId) {
     try {
-      override = modelSettings()
+      const selection = modelForSession(sessionId)
+      return selection && typeof selection === 'object' ? selection : null
     } catch {
-      override = null
-    }
-    if (override === null || typeof override !== 'object') return base
-    return {
-      ...base,
-      preferred: String(override.preferred ?? ''),
-      chain: String(override.chain ?? ''),
+      return null
     }
   }
 
@@ -850,10 +764,8 @@ export function createRecapService({ config, sessions, llm, defaultSelection, mo
     const task = (async () => {
       const generated = await generateSummary({
         llm,
-        defaultSelection,
+        selection: selectionOf(sessionId),
         recap,
-        chain: settings.chain,
-        preferred: settings.preferred,
         maxWords: settings.maxWords,
         signal,
         log,
@@ -1067,8 +979,7 @@ export function createRecapService({ config, sessions, llm, defaultSelection, mo
 
       const generated = await generateProgressSummary({
         llm,
-        defaultSelection,
-        preferred: settings.preferred,
+        selection: selectionOf(sessionId),
         progress: {
           goal,
           turnReply,
@@ -1081,7 +992,6 @@ export function createRecapService({ config, sessions, llm, defaultSelection, mo
           jobs,
         },
         lang: entry.lang === 'en' ? 'en' : 'zh',
-        chain: settings.chain,
         signal,
         log,
       })
@@ -1091,12 +1001,6 @@ export function createRecapService({ config, sessions, llm, defaultSelection, mo
         return null
       }
       return { summary: generated.text, provider: generated.provider, model: generated.model }
-    },
-
-    /** 测试 / 会话销毁时清理缓存。 */
-    clear(sessionId) {
-      if (sessionId === undefined) cache.clear()
-      else cache.delete(sessionId)
     },
   }
 }

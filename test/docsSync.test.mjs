@@ -72,7 +72,7 @@ test('README feature count matches the DETAIL feature spec', () => {
 })
 
 test('DETAIL feature headings are stable (doc drift guard)', () => {
-  // Snapshot of the nine shipped features; a rename must update this list
+  // Snapshot of the eight shipped features; a rename must update this list
   // deliberately instead of silently splitting the docs.
   const expectedEn = [
     'Next-message prediction',
@@ -82,6 +82,7 @@ test('DETAIL feature headings are stable (doc drift guard)', () => {
     'Action-first',
     'ELI5 mode',
     'Tool-call leak guard',
+    'Advisor mode',
   ]
   const en = featureHeadings(DOCS.en.detail)
   if (en === null) return // DETAIL absent in a pruned condition
@@ -102,7 +103,7 @@ test('guide.md config table lists every active Config key from index.js', () => 
   const keys = new Set()
   // Keys whose JSDoc marks them as removed/legacy-only: they must NOT be in
   // the user-facing table, and the table must not document them as active.
-  const legacy = new Set(['today', 'writingStyle', 'baseStyle', 'modelLock', 'modelLockTag'])
+  const legacy = new Set(['today', 'writingStyle', 'baseStyle', 'modelLock', 'modelLockTag', 'recapModel', 'recapModelChain'])
   let depth = 0
   let line = ''
   let pendingComment = ''

@@ -41,59 +41,22 @@ window.__ModuleLoader__.load({
     var RECAPS_PATH = '/api/wdx-relief/recaps'
     var PROGRESS_PATH = '/api/wdx-relief/progress'
     var BTW_PATH = '/api/wdx-relief/btw'
-    var RECAP_MODELS_PATH = '/api/wdx-relief/recap-models'
+    var ADVISOR_PATH = '/api/wdx-relief/advisor'
+    var TRACE_PATH = '/api/wdx-relief/trace'
     var TOOLREPAIR_LANGS = ['zh', 'en']
     var MAX_CUSTOM_CHARS = 2000
     var SWITCH = primitives && primitives.Switch
     var MENU = primitives && primitives.Menu
     var CHEVRON = primitives && primitives.IconChevronDownOutlineRegular
     var SETTINGS_FORM = primitives && primitives.SettingsForm
-    /**
-     * 让 Host 重新加载本插件，不重启整个 DSH。
-     *
-     * DSH 的 HMR 会在「profile 重新组合」时替换文件已变化的已链接包；插件页的
-     * 启用开关正好走这条路。只做一次 enabled=true 的重写（值不变），不会停掉
-     * 别的插件；返回 application 用于区分「已生效」和「必须重启」。
-     */
-    async function reloadRuntimePlugin(ctx) {
-      var remote = null
-      try {
-        remote = ctx.get('remote')
-      } catch (error) {
-        remote = null
-      }
-      var manager = remote && remote.pluginManager
-      if (!manager || typeof manager.listPlugins !== 'function' || typeof manager.setPluginEnabled !== 'function') {
-        return { ok: false, code: 'no-manager' }
-      }
-      try {
-        var list = await manager.listPlugins()
-        var row = (list || []).filter(function (item) { return item && item.moduleName === 'dsh-wdx-relief' })[0]
-        if (!row) return { ok: false, code: 'not-found' }
-        if (row.readOnlyReason) return { ok: false, code: row.readOnlyReason }
-        var result = await manager.setPluginEnabled(row.entryId, true)
-        var application = result && result.application
-        if (application === 'applied') return { ok: true, application: application }
-        return {
-          ok: false,
-          code: application || 'unknown',
-          restartReason: result && result.restartReason,
-        }
-      } catch (error) {
-        return { ok: false, code: (error && error.code) || (error && error.message) || 'failed' }
-      }
-    }
-
-    /** 由 apply 填上，设置页拿它做「重载插件」按钮。 */
-    var pluginReload = null
-
     var SETTINGS_FORM_MODEL = primitives && primitives.SettingsFormModel
     var MARKDOWN = primitives && primitives.MarkdownText
     var DATA_ICON = primitives && primitives.IconDataOutlineRegular
 
     var VERBOSITY_OPTIONS = ['low', 'medium', 'high']
     var STYLE_OPTIONS = ['default', 'professional', 'friendly', 'blunt', 'follow']
-    var DEFAULT_TAB_VALUES = ['recaps', 'btw']
+    var DEFAULT_TAB_VALUES = ['recaps', 'btw', 'trace']
+    var ADVISOR_MODE_VALUES = ['periodic']
 
     // ------------------------------------------------------------------ CSS
 
@@ -104,9 +67,12 @@ window.__ModuleLoader__.load({
       '.wdxs-item{flex-direction:column;gap:2px;max-width:280px;display:flex}',
       '.wdxs-itemName{color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px}',
       '.wdxs-itemDesc{color:var(--dsw-alias-label-caption);white-space:normal;font-size:12px;line-height:16px}',
+      '.wdxs-numberWrap{align-items:center;gap:6px;display:flex}',
+      '.wdxs-unit{color:var(--dsw-alias-label-caption);font-size:12px;line-height:18px}',
       '.wdxs-row{border-bottom:.5px solid var(--dsw-alias-border-l2);justify-content:space-between;align-items:center;gap:24px;padding:16px 0;display:flex}',
       '.wdxs-rowText{flex:1;min-width:0}',
-      '.wdxs-title{font-size:14px;line-height:20px}',
+      '.wdxs-title{font-size:14px;line-height:20px;align-items:center;gap:6px;display:flex}',
+      '.wdxs-badge{border:.5px solid var(--dsw-alias-border-l2);border-radius:999px;color:var(--dsw-alias-label-tertiary);padding:0 6px;font-size:10px;line-height:15px;font-weight:400}',
       '.wdxs-desc{color:var(--dsw-alias-label-secondary);margin-top:4px;font-size:12px;line-height:18px}',
       '.wdxs-reset{color:var(--dsw-alias-label-tertiary);background:none;border:0;padding:0;margin-top:6px;font:inherit;font-size:12px;line-height:18px;cursor:pointer;text-decoration:underline}',
       '@media (hover:hover){.wdxs-reset:hover{color:var(--dsw-alias-label-primary)}}',
@@ -163,6 +129,8 @@ window.__ModuleLoader__.load({
       // 行尾三个图标键是同一组操作：同一个 20×18 命中区、同一个圆角与颜色，
       // 只有「关闭」默认隐藏到悬停 / 聚焦再出现。
       '.wdxt-open,.wdxt-expand,.wdxt-close{width:20px;height:18px;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:0;border-radius:var(--dsw-radius-sm);flex:none;place-items:center;padding:0;font:inherit;font-size:14px;line-height:1;display:grid}',
+      // 打开键贴到行尾：和展开键分开，读的时候顺手点它就跳到会话回顾。
+      '.wdxt-open{margin-left:auto}',
       '.wdxt-open,.wdxt-expand{opacity:.7}',
       '.wdxt-close{opacity:0}',
       '@media (hover:hover){.wdxt-open:hover,.wdxt-expand:hover,.wdxt-close:hover{opacity:1;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}',
@@ -227,17 +195,19 @@ window.__ModuleLoader__.load({
       '@media (hover:hover){.wdxp-row:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
       '.wdxp-row:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);outline-offset:-1px}',
       '.wdxp-rowText{overflow-wrap:anywhere;white-space:normal;flex:1;min-width:0;font-size:13px;line-height:19px}',
+      '.wdxp-rowTextClamp{-webkit-line-clamp:1;-webkit-box-orient:vertical;display:-webkit-box;overflow:hidden}',
       '.wdxp-rowMetaCol{flex-direction:column;align-items:flex-end;flex:none;gap:0;display:flex}',
+      '.wdxp-rowTitle{color:var(--dsw-alias-label-primary);-webkit-line-clamp:2;-webkit-box-orient:vertical;text-align:left;overflow-wrap:anywhere;white-space:normal;flex:1;min-width:0;margin-bottom:2px;font-size:13px;line-height:18px;display:-webkit-box;overflow:hidden}',
       '.wdxp-rowInterval{color:var(--dsw-alias-label-tertiary);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none;margin-top:1px;font-size:10px;line-height:11px}',
       '.wdxp-rowMeta{color:var(--dsw-alias-label-caption);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none;margin-top:2px;font-size:11px;line-height:15px}',
       '.wdxp-note{color:var(--dsw-alias-label-tertiary);align-items:center;gap:6px;margin:2px 0 0;font-size:12px;line-height:18px;display:flex}',
       '.wdxp-link{color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:0;padding:0;font:inherit;font-size:12px;line-height:18px;text-decoration:underline;align-self:flex-start;text-align:left}',
       '@media (hover:hover){.wdxp-link:hover{color:var(--dsw-alias-label-primary)}}',
-      '.wdxp-confirm{background:var(--dsw-alias-bg-module-platform);border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);align-items:center;flex-wrap:wrap;gap:6px 10px;padding:6px 10px;display:flex}',
-      '.wdxp-confirmText{color:var(--dsw-alias-label-secondary);flex:1;min-width:0;font-size:11px;line-height:16px}',
-      '.wdxp-danger{color:var(--dsw-alias-state-error-primary)}',
       '.wdxh-row{align-items:flex-start;flex:none}',
       '.wdxh-toolbar{align-items:center;flex-wrap:wrap;gap:6px 8px;min-height:18px;display:flex}',
+      '.wdxh-refresh{color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:0;border-radius:var(--dsw-radius-sm);width:20px;height:20px;flex:none;place-items:center;margin-left:auto;padding:0;display:grid}',
+      '@media (hover:hover){.wdxh-refresh:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}',
+      '.wdxh-refresh:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);outline-offset:1px}',
       '.wdxp-filters{align-items:center;flex-wrap:wrap;gap:4px;display:flex}',
       '.wdxp-filter{box-sizing:border-box;height:22px;border-radius:999px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-tertiary);cursor:pointer;border:.5px solid transparent;align-items:center;gap:4px;padding:0 7px;font:inherit;font-size:11px;line-height:16px;display:inline-flex}',
       '@media (hover:hover){.wdxp-filter:hover{color:var(--dsw-alias-label-primary)}}',
@@ -249,6 +219,7 @@ window.__ModuleLoader__.load({
       '.wdxh-kindDot[data-kind="progress"]{background:var(--dsw-alias-state-business-primary)}',
       '.wdxh-kindDot[data-kind="summary"]{background:var(--dsw-alias-state-success-primary)}',
       '.wdxh-kindDot[data-kind="local"]{background:var(--dsw-alias-state-warn-label)}',
+      '.wdxh-kindDot[data-kind="advisor"]{background:var(--dsw-alias-label-secondary)}',
       '.wdxp-statusDot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}',
       '.wdxp-groups{flex-direction:column;gap:6px;margin:0;padding:0;list-style:none;display:flex}',
       '.wdxp-group{border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);min-width:0;overflow:hidden}',
@@ -263,12 +234,60 @@ window.__ModuleLoader__.load({
       '.wdxp-groupBody{border-top:.5px solid var(--dsw-alias-border-l3);padding:4px 6px 6px}',
       '.wdxp-groupList{margin-top:2px}',
       '.wdxp-groupBody .wdxp-row{background:var(--dsw-alias-bg-base)}',
+      '.wdxh-note{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}',
+      '.wdxp-groupBody .wdxp-rowMeta{color:var(--dsw-alias-label-caption);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none;margin-top:2px;font-size:11px;line-height:15px}',
       '.wdxh-count{color:var(--dsw-alias-label-caption);font-size:11px;line-height:16px}',
       '.wdxh-detail{border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);max-height:260px;flex-direction:column;gap:6px;margin-top:2px;padding:8px 10px;display:flex;overflow:auto}',
       '.wdxh-line{color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;white-space:pre-wrap;margin:0;font-size:12px;line-height:18px}',
+      '.wdxh-adviceMeta{color:var(--dsw-alias-label-caption);font-size:11px}',
       '.wdxh-label{color:var(--dsw-alias-label-caption);margin-right:4px;font-size:11px}',
       '.wdxp-skeleton{flex-direction:column;gap:2px;display:flex}',
       '.wdxp-skeletonRow{height:38px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-skeleton)}',
+      // 状态芯片：和模型选择器同一规格的 28px 触发器，跟在它左边，随时看得到顾问状态。
+      '.wdxa-chip{box-sizing:border-box;height:28px;max-width:200px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;font-size:13px;line-height:20px;align-items:center;gap:4px;min-width:0;flex:none;padding:0 6px 0 8px;display:flex;text-align:left}',
+      '@media (hover:hover){.wdxa-chip:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
+      '.wdxa-chip:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}',
+      '.wdxa-chipDot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);flex:none}',
+      '.wdxa-chipDot[data-state="unselected"]{background:var(--dsw-alias-state-warn-label)}',
+      '.wdxa-chipDot[data-state="off"]{background:var(--dsw-alias-label-tertiary)}',
+      '.wdxa-chipDot[data-state="error"]{background:var(--dsw-alias-state-error-primary)}',
+      '.wdxa-chipLabel{color:var(--dsw-alias-label-tertiary);flex:none}',
+      '.wdxa-chipName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary)}',
+      '.wdxa-chipName[data-state="off"]{color:var(--dsw-alias-label-tertiary)}',
+      '.wdxa-backdrop{position:absolute;bottom:calc(100% + 4px);left:0;right:0;z-index:100;display:flex;justify-content:center}',
+      '.wdxa-backdropBelow{bottom:auto;top:calc(100% + 4px)}',
+      '.wdxa-card{box-sizing:border-box;width:min(340px,100%);max-height:min(520px,60vh);border:0;border-radius:var(--dsw-radius-lg);background:var(--dsw-specific-menu,var(--dsw-alias-bg-base));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);flex-direction:column;display:flex;overflow:hidden}',
+      '.wdxa-head{padding:14px 16px 8px;display:flex;flex-direction:column;gap:2px}',
+      '.wdxa-title{font-size:14px;line-height:20px;font-weight:600}',
+      '.wdxa-hint{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}',
+      '.wdxa-list{flex:1;min-height:0;overflow-y:auto;padding:4px 8px 8px;display:flex;flex-direction:column;gap:1px}',
+      '.wdxa-option{box-sizing:border-box;width:100%;border:0;background:0 0;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;font-size:13px;line-height:20px;align-items:center;gap:8px;padding:7px 8px;border-radius:var(--dsw-radius-md);display:flex;text-align:left}',
+      '@media (hover:hover){.wdxa-option:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
+      '.wdxa-option:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);outline-offset:-1px}',
+      '.wdxa-optionSticky{position:sticky;top:0;z-index:1;background:var(--dsw-specific-menu,var(--dsw-alias-bg-base))}',
+      '.wdxa-check{flex:none;width:14px;color:var(--dsw-alias-state-success-primary);display:inline-flex;justify-content:center}',
+      '.wdxa-optionName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.wdxa-optionProvider{color:var(--dsw-alias-label-caption);flex:none;margin-left:auto;font-size:11px;line-height:16px}',
+      '.wdxa-foot{border-top:.5px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-tertiary);padding:8px 16px 10px;font-size:11px;line-height:16px}',
+      '.wdxa-note{padding:12px 16px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}',
+      '.wdxa-error{color:var(--dsw-alias-state-error-primary);padding:4px 16px 8px;font-size:11px;line-height:16px}',
+      '.wdxl-toolbar{align-items:center;flex-wrap:wrap;gap:6px 10px;display:flex}',
+      '.wdxl-status{color:var(--dsw-alias-label-tertiary);min-width:0;font-size:11px;line-height:16px}',
+      '.wdxl-spacer{margin-left:auto}',
+      '.wdxl-list{flex-direction:column;gap:4px;margin:0;padding:0;list-style:none;display:flex}',
+      '.wdxl-row{border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);min-width:0;flex-direction:column;gap:2px;padding:8px 10px;display:flex}',
+      '.wdxl-head{align-items:center;gap:6px;display:flex}',
+      '.wdxl-kind{color:var(--dsw-alias-label-caption);flex:none;font-size:10px;line-height:16px}',
+      '.wdxl-kind[data-kind="advisor"]{color:var(--dsw-alias-label-secondary)}',
+      '.wdxl-kind[data-kind="progress"]{color:var(--dsw-alias-state-business-primary)}',
+      '.wdxl-kind[data-kind="recap"]{color:var(--dsw-alias-state-success-primary)}',
+      '.wdxl-badge{border-radius:999px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);flex:none;padding:0 6px;font-size:10px;line-height:16px}',
+      '.wdxl-badge[data-event="error"]{color:var(--dsw-alias-state-error-primary)}',
+      '.wdxl-badge[data-event="done"]{color:var(--dsw-alias-label-primary)}',
+      '.wdxl-time{color:var(--dsw-alias-label-caption);font-variant-numeric:tabular-nums;flex:none;margin-left:auto;font-size:10px;line-height:16px}',
+      '.wdxl-text{color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;font-size:12px;line-height:18px}',
+      '.wdxl-detail{color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere;font-size:11px;line-height:16px}',
+      '.wdxl-eventError{color:var(--dsw-alias-state-error-primary)}',
     ].join('')
 
     // 顶栏入口只挂 4 条规则，不跟着面板一起重复注入整份 CSS。
@@ -289,6 +308,23 @@ window.__ModuleLoader__.load({
     var zh = {
       'settings.intro': '上半部分是各功能开关，下半部分是回复偏好；回复偏好只打进 system prompt，不改变工具权限。',
       'settings.group.features': '功能',
+      'settings.group.advisor': '顾问',
+      'settings.advisor.title': '顾问',
+      'settings.advisor.description': '让另一个模型担任顾问，审阅主模型的工作并给出建议。选择入口是输入框右下角模型选择器左边的「顾问」芯片，不用打开模型菜单；建议选比主模型更强的模型。',
+      'settings.advisorMode.title': '顾问介入方式',
+      'settings.advisorMode.description': '选择顾问什么时候查看主模型的工作。',
+      'settings.advisorMode.periodic': '定期审阅',
+      'settings.advisorInterval.title': '审阅间隔',
+      'settings.advisorInterval.description': '主模型每走这么多步，顾问审阅一次。数字越小检查越勤，但更慢、更费电量。',
+      'settings.advisorInterval.unit': '步',
+      'settings.advisor.note': '顾问只读当前对话快照，不调用任何工具；建议会作为运行时上下文进入主模型，并记录在「会话回顾」的审阅里。',
+      'settings.advisorModel.title': '顾问模型',
+      'settings.advisorModel.description': '输入框旁「顾问」芯片和这里是同一个选择；选完立即生效，不用点保存',
+      'settings.advisorModel.none': '无（不使用顾问）',
+      'settings.advisorModel.loading': '正在读取模型目录…',
+      'settings.advisorModel.unavailable': '模型目录读不出来；在插件管理页把插件关掉再打开（重载 Host）后重试',
+      'settings.advisorModel.routeMissing': 'Host 侧插件还没加载顾问路由；在插件管理页把插件关掉再打开即可重载，不用重启 DSH。',
+      'settings.advisorModel.unavailableModel': '（不在当前目录）',
       'reply.group.reply': '回复方式',
       'reply.verbosity.title': '输出详细程度',
       'reply.verbosity.description': '选择回复包含细节的详细程度',
@@ -332,30 +368,6 @@ window.__ModuleLoader__.load({
       'settings.recapJobs.description': '本轮结束或停在等你回答、而后台任务还在跑时，读取它的最新输出并结合本轮上下文写成一条进度；没有新输出就不记',
       'settings.advanced': '高级（一般不用改）',
       'settings.advancedHide': '收起高级设置',
-      'settings.group.recapModel': '摘要与进度模型',
-      'settings.recapModel.title': '摘要与进度模型',
-      'settings.recapModel.description': '语义摘要和进度共用；选完立即生效（不用点保存）。主模型失败时先用下面的备选，再退回本地摘要',
-      'settings.recapModel.fallbackTitle': '失败后备选（可选）',
-      'settings.recapModel.fallbackDescription': '主模型失败时再试它；不设置就直接退回本地摘要',
-      'settings.recapModel.noFallback': '不使用（失败直接本地）',
-      'settings.recapModel.noFallbackDesc': '主模型失败就直接退回本地摘要',
-      'settings.recapModel.customFallback': '自定义：{value}',
-      'settings.recapModel.planTitle': '实际使用顺序',
-      'settings.recapModel.loading': '正在读取模型目录…',
-      'settings.recapModel.empty': '暂无可用模型',
-      'settings.recapModel.unavailableShort': '模型目录不可用；先点重载插件，再不行重启 DSH',
-      'settings.recapModel.error': '读取失败：{reason}',
-      'settings.recapModel.routeMissing': 'Host 侧插件还没加载这段路由；点下面的「重载插件」即可，不用重启 DSH。',
-      'settings.recapModel.reload': '重载插件并重试（不用重启 DSH）',
-      'settings.recapModel.reloading': '正在重载插件…',
-      'settings.recapModel.reloadFailed': '自动重载没成功（{code}）；保存任意设置项，或重启 DSH 一次。',
-      'settings.recapModel.fallback': '以上都失败 → 本地摘要，不再换模型',
-      'settings.recapModel.instant': '即时生效',
-      'settings.recapModel.unavailable': '（不可用）',
-      'settings.recapModel.source.preferred': '首选',
-      'settings.recapModel.source.first': '目录第一个',
-      'settings.recapModel.source.chain': '备选',
-      'settings.recapModel.source.fallback': '默认兜底（目录不可用）',
       'settings.btwHint': '提示：右侧 WDX Relief 面板的「旁问」Tab 可以直接问当前模型，底部可以选旁问模型；问答不会进入主上下文。',
       'settings.summary': '预测下一句，输入框上给一行实时进度；右侧面板按轮次看摘要、进度和待跟进，并可旁问且不污染上下文。',
       'reply.group.toolRepair': '工具调用守卫',
@@ -415,6 +427,7 @@ window.__ModuleLoader__.load({
       'settings.defaultTab.description': '打开右侧 WDX Relief 面板时先显示哪个 Tab；默认「会话回顾」',
       'settings.defaultTab.recaps': '会话回顾',
       'settings.defaultTab.btw': '旁问',
+      'settings.defaultTab.trace': '日志',
       'panel.title': 'WDX Relief',
       'panel.guide': '按轮次看进度与摘要，也可以随手旁问',
       'panel.open': '打开 WDX Relief：会话回顾 / 旁问',
@@ -426,23 +439,25 @@ window.__ModuleLoader__.load({
       'panel.recapEmptyOff': '语义摘要和实时进度都已关闭；在插件设置里打开一个后才会记录',
       'panel.recapNoSession': '先打开一个会话',
       'panel.recapError': '回顾历史读取失败',
-      'panel.recapRouteMissing': '回顾历史路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH',
+      'panel.recapRouteMissing': '回顾历史路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH',
       'panel.recapRetry': '重试',
       'panel.recapCount': '共 {count} 条',
-      'panel.recapClear': '清空',
-      'panel.recapClearConfirm': '删除当前会话的全部摘要和进度记录？',
-      'panel.recapClearYes': '确认清空',
-      'panel.recapClearNo': '取消',
-      'panel.recapClearFailed': '清空失败，请重试',
       'panel.recapRequest': '要求',
       'panel.recapReply': '回复',
       'panel.recapQuestion': '待回答',
-      'panel.recapFilterAll': '全部',
       'panel.recapFilterSummary': '摘要',
       'panel.recapFilterProgress': '进度',
       'panel.recapTagSummary': '摘要',
       'panel.recapTagLocal': '本地摘要',
       'panel.recapTagProgress': '进度',
+      'panel.recapFilterReview': '审阅',
+      'panel.recapTagReview': '审阅',
+      'panel.recapGroupReview': '审阅 {count}',
+      'panel.recapReviewModel': '顾问模型',
+      'panel.recapReviewLines': '共 {count} 行',
+      'panel.recapReviewSteps': '距上次审阅',
+      'panel.recapReviewDuration': '用时',
+      'panel.recapReviewEmpty': '这个筛选下还没有审阅记录',
       'panel.recapFilterEmpty': '这个筛选下还没有记录',
       'panel.recapUnknownTurn': '更早的记录',
       'panel.recapOrderDesc': '最新在前',
@@ -466,6 +481,7 @@ window.__ModuleLoader__.load({
       'progress.quietLabel': '未回复',
       'progress.elapsedLabel': '总耗时',
       'progress.stepsLabel': '步数',
+      'progress.stepsCount': '{count} 步',
       'progress.interval': '第 {from}–{to} 分',
       'progress.intervalOne': '第 {minute} 分',
       'progress.intervalShort': '{from}–{to} 分',
@@ -502,9 +518,51 @@ window.__ModuleLoader__.load({
       'btw.noSession': '先打开一个会话，才能带着上下文旁问。',
       'btw.cancelled': '已取消',
       'btw.model': '模型',
+      'advisor.title': '选择顾问',
+      'advisor.hint': '建议选更强的模型',
+      'advisor.rowLabel': '顾问',
+      'advisor.chipPick': '还没选顾问；点一下选择',
+      'advisor.chipCurrent': '当前顾问：{model}；点一下换',
+      'advisor.chipOff': '顾问已关闭；点一下查看已选的顾问',
+      'advisor.chipOffEmpty': '顾问已关闭、还没选模型；点一下选顾问（到插件设置里打开总开关后才会审阅）',
+      'advisor.chipFailed': '读取失败',
+      'advisor.chipFailedTitle': '顾问目录读取失败；点一下重试',
+      'advisor.emptySameModel': '主模型已经是 DeepSeek，不用再选 DeepSeek 做顾问；换个别的模型再选。',
+      'advisor.disabled': '未启用',
+      'advisor.none': '不用顾问',
+      'advisor.loading': '正在读取模型目录…',
+      'advisor.empty': '暂无可用模型',
+      'advisor.footer': '顾问只读当前对话、不调用工具；主模型每走 {steps} 步审阅一次。',
+      'advisor.footerNone': '未选择顾问模型时不会审阅；选择后主模型每走 N 步审阅一次。',
+      'advisor.footerDisabled': '顾问模式已关闭；到插件设置里打开「顾问」后才会运行。',
+      'advisor.footerSameAsMain': '已选的顾问和主模型是同一个模型，不会审阅；换一个别的模型。',
+      'advisor.routeMissing': '顾问选择路由还没加载：在插件管理页把插件关掉再打开即可重载，不用重启 DSH。',
       'btw.modelLoading': '加载模型…',
       'btw.modelHint': '旁问使用的模型，不改变主会话',
-      'btw.routeMissing': '旁问路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH。',
+      'btw.routeMissing': '旁问路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。',
+      'section.trace': '日志',
+      'trace.hint': '摘要、进度、顾问审阅真正跑过什么，按时间记在这里',
+      'trace.empty': '还没有记录：摘要写完、进度记上、顾问审阅过之后会出现在这里',
+      'trace.offHint': '摘要、进度、顾问审阅都没在跑；打开其中一个之后才会有记录',
+      'trace.loading': '正在读取…',
+      'trace.error': '日志读取失败',
+      'trace.refresh': '刷新',
+      'trace.clear': '清空',
+      'trace.cleared': '已清空 {count} 条记录',
+      'trace.count': '共 {count} 条',
+      'trace.kind.recap': '摘要',
+      'trace.kind.progress': '进度',
+      'trace.kind.advisor': '顾问',
+      'trace.event.ready': '开始',
+      'trace.event.wait': '等待',
+      'trace.event.done': '完成',
+      'trace.event.skip': '跳过',
+      'trace.event.error': '失败',
+      'trace.meta.turnStep': '第 {turn} 轮 · 第 {step} 步',
+      'trace.advisorOn': '顾问：开 · 每 {interval} 步审一次',
+      'trace.advisorOff': '顾问：关闭',
+      'trace.advisorNoModel': '顾问：没选模型',
+      'trace.autoRefresh': '每 5 秒自动刷新',
       'btw.errorNetwork': '请求失败：{reason}',
       'btw.errorRead': 'HTTP {status} · 读取响应失败',
       'btw.errorEmptyResponse': 'HTTP {status} · 空响应',
@@ -521,6 +579,23 @@ window.__ModuleLoader__.load({
     var en = {
       'settings.intro': 'Feature switches come first, reply preferences after; reply preferences only shape the system prompt and never change tool permissions.',
       'settings.group.features': 'Features',
+      'settings.group.advisor': 'Advisor',
+      'settings.advisor.title': 'Advisor',
+      'settings.advisor.description': 'Let another model act as an advisor: review the main model\u2019s work and give advice. Pick it from the Advisor chip left of the composer model selector, without opening the model menu; a model stronger than the main one is recommended.',
+      'settings.advisorMode.title': 'When the advisor steps in',
+      'settings.advisorMode.description': 'Choose when the advisor looks at the main model\u2019s work.',
+      'settings.advisorMode.periodic': 'Every few steps',
+      'settings.advisorInterval.title': 'Review interval',
+      'settings.advisorInterval.description': 'The main model takes this many steps between reviews. Lower values check more often, but cost more time and tokens.',
+      'settings.advisorInterval.unit': 'steps',
+      'settings.advisor.note': 'The advisor reads the current conversation snapshot and calls no tools; its advice enters the main model as runtime context and appears under Reviews in Session review.',
+      'settings.advisorModel.title': 'Advisor model',
+      'settings.advisorModel.description': 'The same choice as the Advisor chip beside the composer; it applies immediately, no save needed.',
+      'settings.advisorModel.none': 'None (no advisor)',
+      'settings.advisorModel.loading': 'Reading the model catalog\u2026',
+      'settings.advisorModel.unavailable': 'Model catalog unreadable; toggle the plugin off and on in the plugin manager to reload it, then retry',
+      'settings.advisorModel.routeMissing': 'The Host plugin has not loaded the advisor route; toggle it off and on in the plugin manager to reload, no DSH restart needed.',
+      'settings.advisorModel.unavailableModel': ' (not in the current catalog)',
       'reply.group.reply': 'Reply style',
       'reply.verbosity.title': 'Output detail',
       'reply.verbosity.description': 'How much detail replies should include',
@@ -564,30 +639,6 @@ window.__ModuleLoader__.load({
       'settings.recapJobs.description': 'While a background job from this turn still runs after the turn ended or while you are answering, read its latest output and explain it in the turn context once per interval; nothing new means no entry',
       'settings.advanced': 'Advanced (rarely needed)',
       'settings.advancedHide': 'Hide advanced settings',
-      'settings.group.recapModel': 'Summary & progress model',
-      'settings.recapModel.title': 'Summary & progress model',
-      'settings.recapModel.description': 'One model for both the semantic recap and progress; changes apply immediately (no save needed). On failure it tries the fallback below, then local text',
-      'settings.recapModel.fallbackTitle': 'Fallback (optional)',
-      'settings.recapModel.fallbackDescription': 'Tried when the main model fails; unset means local text immediately',
-      'settings.recapModel.noFallback': 'No fallback (local text)',
-      'settings.recapModel.noFallbackDesc': 'Fall back to local text when the main model fails',
-      'settings.recapModel.customFallback': 'Custom: {value}',
-      'settings.recapModel.planTitle': 'Actual order',
-      'settings.recapModel.loading': 'Reading the model catalog…',
-      'settings.recapModel.empty': 'No available models',
-      'settings.recapModel.unavailableShort': 'Model catalog unavailable; try reloading the plugin first, then restart DSH',
-      'settings.recapModel.error': 'Could not read the catalog: {reason}',
-      'settings.recapModel.routeMissing': 'The Host plugin has not loaded this route yet; click "Reload plugin" below — no DSH restart needed.',
-      'settings.recapModel.reload': 'Reload plugin and retry (no restart)',
-      'settings.recapModel.reloading': 'Reloading plugin…',
-      'settings.recapModel.reloadFailed': 'Reload did not apply ({code}); save any setting, or restart DSH once.',
-      'settings.recapModel.fallback': 'All of the above fail → local summary, no model switch',
-      'settings.recapModel.instant': 'Applies immediately',
-      'settings.recapModel.unavailable': ' (unavailable)',
-      'settings.recapModel.source.preferred': 'preferred',
-      'settings.recapModel.source.first': 'first in catalog',
-      'settings.recapModel.source.chain': 'fallback',
-      'settings.recapModel.source.fallback': 'default fallback (empty catalog)',
       'settings.btwHint': 'Tip: the Aside tab in the WDX Relief panel asks the current model; pick a model at the bottom. The exchange never enters the model context.',
       'settings.summary': 'Predict the next message, keep a live progress line above the composer, and use the right panel for per-turn summaries, progress and follow-ups, and side questions that stay out of context.',
       'reply.group.toolRepair': 'Tool-call guard',
@@ -647,6 +698,7 @@ window.__ModuleLoader__.load({
       'settings.defaultTab.description': 'Which tab the WDX Relief panel shows first; Session review by default',
       'settings.defaultTab.recaps': 'Session review',
       'settings.defaultTab.btw': 'Aside',
+      'settings.defaultTab.trace': 'Log',
       'panel.title': 'WDX Relief',
       'panel.guide': 'Review per-turn progress and recaps, and ask aside',
       'panel.open': 'Open WDX Relief: session review / aside',
@@ -658,23 +710,25 @@ window.__ModuleLoader__.load({
       'panel.recapEmptyOff': 'Semantic summaries and live progress are both off; turn on either in the plugin settings to record',
       'panel.recapNoSession': 'Open a session first',
       'panel.recapError': 'Could not read recap history',
-      'panel.recapRouteMissing': 'The recap history route is not loaded yet: the Host plugin lacks this code; use "Reload plugin and retry" in settings — no restart needed',
+      'panel.recapRouteMissing': 'The recap history route is not loaded yet: the Host plugin lacks this code; save any setting to reload the plugin — no restart needed',
       'panel.recapRetry': 'Retry',
       'panel.recapCount': '{count} entries',
-      'panel.recapClear': 'Clear',
-      'panel.recapClearConfirm': 'Delete every summary and progress entry in this session?',
-      'panel.recapClearYes': 'Clear all',
-      'panel.recapClearNo': 'Cancel',
-      'panel.recapClearFailed': 'Could not clear; try again',
       'panel.recapRequest': 'Asked',
       'panel.recapReply': 'Replied',
       'panel.recapQuestion': 'Waiting on',
-      'panel.recapFilterAll': 'All',
       'panel.recapFilterSummary': 'Summaries',
       'panel.recapFilterProgress': 'Progress',
       'panel.recapTagSummary': 'Summary',
       'panel.recapTagLocal': 'Local summary',
       'panel.recapTagProgress': 'Progress',
+      'panel.recapFilterReview': 'Reviews',
+      'panel.recapTagReview': 'Review',
+      'panel.recapGroupReview': 'Reviews {count}',
+      'panel.recapReviewModel': 'Advisor model',
+      'panel.recapReviewLines': '{count} lines',
+      'panel.recapReviewSteps': 'Steps since review',
+      'panel.recapReviewDuration': 'Took',
+      'panel.recapReviewEmpty': 'No reviews under this filter',
       'panel.recapFilterEmpty': 'No entries under this filter',
       'panel.recapUnknownTurn': 'Earlier entries',
       'panel.recapOrderDesc': 'Newest first',
@@ -698,6 +752,7 @@ window.__ModuleLoader__.load({
       'progress.quietLabel': 'No reply yet',
       'progress.elapsedLabel': 'Elapsed',
       'progress.stepsLabel': 'Steps',
+      'progress.stepsCount': '{count} steps',
       'progress.interval': 'min {from}–{to}',
       'progress.intervalOne': 'min {minute}',
       'progress.intervalShort': '{from}–{to} min',
@@ -734,9 +789,51 @@ window.__ModuleLoader__.load({
       'btw.noSession': 'Open a session first so the aside can use its context.',
       'btw.cancelled': 'Cancelled',
       'btw.model': 'Model',
+      'advisor.title': 'Choose an advisor',
+      'advisor.hint': 'A stronger model is recommended',
+      'advisor.rowLabel': 'Advisor',
+      'advisor.chipPick': 'No advisor selected; click to choose one',
+      'advisor.chipCurrent': 'Current advisor: {model}; click to change',
+      'advisor.chipOff': 'Advisor is off; click to review the saved advisor',
+      'advisor.chipOffEmpty': 'Advisor is off and no model is selected; click to pick one (turn on the switch in the plugin settings to run reviews)',
+      'advisor.chipFailed': 'Unavailable',
+      'advisor.chipFailedTitle': 'Could not read the advisor catalog; click to retry',
+      'advisor.emptySameModel': 'The main model is already DeepSeek, so DeepSeek is not offered as an advisor; pick another model.',
+      'advisor.disabled': 'Off',
+      'advisor.none': 'No advisor',
+      'advisor.loading': 'Reading the model catalog\u2026',
+      'advisor.empty': 'No available models',
+      'advisor.footer': 'The advisor reads the conversation and calls no tools; the main model is reviewed every {steps} steps.',
+      'advisor.footerNone': 'No advisor is selected, so nothing is reviewed. After you pick one, the main model is reviewed every N steps.',
+      'advisor.footerDisabled': 'Advisor mode is off; turn on Advisor in the plugin settings to run it.',
+      'advisor.footerSameAsMain': 'The selected advisor is the same model as the main model, so nothing is reviewed; pick another model.',
+      'advisor.routeMissing': 'The advisor route is not loaded yet; toggle the plugin off and on in the plugin manager to reload, no DSH restart needed.',
       'btw.modelLoading': 'Loading models…',
       'btw.modelHint': 'Model for this aside; it does not change the main session',
-      'btw.routeMissing': 'The aside route is not loaded yet: the Host plugin lacks this code; use "Reload plugin and retry" in settings — no restart needed.',
+      'btw.routeMissing': 'The aside route is not loaded yet: the Host plugin lacks this code; save any setting to reload the plugin — no restart needed.',
+      'section.trace': 'Log',
+      'trace.hint': 'What recaps, progress and advisor reviews actually did, in time order',
+      'trace.empty': 'Nothing yet; entries appear once a recap is written, progress is recorded or the advisor reviews',
+      'trace.offHint': 'Recaps, progress and the advisor are all idle; turn one on to collect entries',
+      'trace.loading': 'Reading…',
+      'trace.error': 'Could not read the log',
+      'trace.refresh': 'Refresh',
+      'trace.clear': 'Clear',
+      'trace.cleared': 'Cleared {count} entries',
+      'trace.count': '{count} entries',
+      'trace.kind.recap': 'Recap',
+      'trace.kind.progress': 'Progress',
+      'trace.kind.advisor': 'Advisor',
+      'trace.event.ready': 'Start',
+      'trace.event.wait': 'Waiting',
+      'trace.event.done': 'Done',
+      'trace.event.skip': 'Skipped',
+      'trace.event.error': 'Failed',
+      'trace.meta.turnStep': 'turn {turn} · step {step}',
+      'trace.advisorOn': 'Advisor: on · every {interval} steps',
+      'trace.advisorOff': 'Advisor: off',
+      'trace.advisorNoModel': 'Advisor: no model selected',
+      'trace.autoRefresh': 'Auto-refreshes every 5 s',
       'btw.errorNetwork': 'Request failed: {reason}',
       'btw.errorRead': 'HTTP {status} · could not read the response',
       'btw.errorEmptyResponse': 'HTTP {status} · empty response',
@@ -856,14 +953,64 @@ window.__ModuleLoader__.load({
       return payload
     }
 
-    async function requestRecapModels(body) {
+    /**
+     * 顾问模型目录 / 选择 / 开关。
+     * `set` 和 `enable` 立即生效；返回最新目录、选择和开关状态。
+     */
+    async function requestAdvisor(body) {
       if (typeof fetch !== 'function') throw new Error('fetch is unavailable')
-      var response = await fetch(RECAP_MODELS_PATH, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body || {}),
-      })
+      // 桌面端 webview 里相对路径有时会解析到失效的端口（ERR_EMPTY_RESPONSE），
+      // 先按当前页面 origin 发，失败再退回页面绝对 origin。
+      // 注意：不能硬编码别的端口——Host 有 Host/Origin 栅栏，跨 origin
+      // 会被 403 拒绝；而且 web 服务端口是启动时随机分配的。
+      var targets = [ADVISOR_PATH]
+      try {
+        if (typeof location !== 'undefined' && location && location.origin && location.origin !== 'null') {
+          targets.push(location.origin + ADVISOR_PATH)
+        }
+      } catch (error) { /* 拿不到 origin 就只用相对路径 */ }
+      var lastFailure = null
+      for (var attempt = 0; attempt < targets.length; attempt += 1) {
+        try {
+          return await advisorFetch(targets[attempt], body)
+        } catch (error) {
+          lastFailure = error
+          // 只有网络层失败（fetch 本身抛 TypeError）才试下一个目标；
+          // 服务器有响应（401/404/业务错误）说明端口是通的，直接抛。
+          if (!(error instanceof TypeError)) throw error
+        }
+      }
+      throw lastFailure || new Error('advisor fetch failed')
+    }
+
+    async function advisorFetch(url, body) {
+      // 超时兜底：webview 里相对路径解析到死端口时 fetch 可能永远不 settle
+      // （ERR_INCOMPLETE_CHUNKED_ENCODING / 连接挂起），不超时就会一直占着
+      // inflight 标志，状态永远不回填。2.5s 对本地回环足够宽。
+      var controller = typeof AbortController === 'function' ? new AbortController() : null
+      var timer = null
+      if (controller) {
+        timer = setTimeout(function () { controller.abort() }, 2500)
+      }
+      var response
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body || {}),
+          signal: controller ? controller.signal : undefined,
+        })
+      } catch (error) {
+        if (controller && error && error.name === 'AbortError') {
+          var timedOut = new Error('advisor fetch timed out after 2500ms')
+          timedOut.code = 'timeout'
+          throw timedOut
+        }
+        throw error
+      } finally {
+        if (timer !== null) clearTimeout(timer)
+      }
       var payload = await readRouteJson(response)
       if (!payload || payload.ok !== true) {
         var failure = payload && payload.error ? payload.error : {}
@@ -871,7 +1018,14 @@ window.__ModuleLoader__.load({
           ? failure.message
           : ('HTTP ' + response.status))
       }
-      return payload.data || {}
+      var data = payload.data || {}
+      // 任何一次成功的目录请求都顺手更新全局状态 store：
+      // 设置面板、状态芯片、选择浮层共享同一份状态。
+      if (body && body.action === 'catalog') {
+        advisorCatalogCache = data
+        advisorStatusStore.set(data)
+      }
+      return data
     }
 
     /**
@@ -899,7 +1053,7 @@ window.__ModuleLoader__.load({
         return { error: true, message: trf(t, 'btw.errorNetwork', { reason: reason }, '请求失败：' + reason) }
       }
       if (response.status === 404) {
-        return { error: true, code: 'route-missing', message: tr(t, 'btw.routeMissing', '旁问路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH。') }
+        return { error: true, code: 'route-missing', message: tr(t, 'btw.routeMissing', '旁问路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。') }
       }
       var text = ''
       try {
@@ -927,14 +1081,14 @@ window.__ModuleLoader__.load({
     }
 
     /** 某个会话生成过的 recap 历史；失败返回 error，调用方决定怎么显示。 */
-    async function requestRecapHistory(sessionId, signal, clear) {
+    async function requestRecapHistory(sessionId, signal) {
       var response
       try {
         response = await fetch(RECAPS_PATH, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(clear === true ? { sessionId: sessionId, clear: true } : { sessionId: sessionId }),
+          body: JSON.stringify({ sessionId: sessionId }),
           signal: signal,
         })
       } catch (error) {
@@ -3281,6 +3435,7 @@ window.__ModuleLoader__.load({
 
     function recapItemKey(item) {
       if (item.kind === 'progress') return 'p:' + item.seq + ':' + item.turn + ':' + (item.anchor || 0) + ':' + item.bucket
+      if (item.kind === 'advisor') return 'a:' + item.seq + ':' + item.turn + ':' + item.step
       return 's:' + item.seq
     }
 
@@ -3303,6 +3458,16 @@ window.__ModuleLoader__.load({
       var span = group.lastAt - group.firstAt
       if (!(span > 0)) return last
       return trf(t, 'panel.recapGroupSpan', { time: last, duration: formatDuration(span, t) }, last + ' · 用时 ' + formatDuration(span, t))
+    }
+
+    /** 类型筛选的合法值；默认只看摘要和进度。 */
+    var RECAP_KINDS = ['summary', 'progress', 'pending', 'review']
+
+    /** 把外部传入的筛选值规整成 kinds 数组：只认合法值，空数组退回默认。 */
+    function normalizeKinds(value) {
+      var list = Array.isArray(value) ? value : (typeof value === 'string' && value !== '' ? [value] : [])
+      var kinds = list.filter(function (item) { return RECAP_KINDS.indexOf(item) !== -1 })
+      return kinds.length === 0 ? ['summary', 'progress'] : kinds
     }
 
     /** 空列表提示只承诺当前开关真的会产出什么，避免关掉功能后还提示「聊一轮就会出现」。 */
@@ -3382,11 +3547,9 @@ window.__ModuleLoader__.load({
       var jumpTurn = typeof props.jumpTurn === 'number' && props.jumpTurn > 0 ? props.jumpTurn : 0
       var jumpRevision = typeof props.jumpRevision === 'number' ? props.jumpRevision : 0
       var [state, setState] = useState({ status: 'loading', items: [] })
-      var [filter, setFilter] = useState(initialFilter === 'progress' || initialFilter === 'summary' || initialFilter === 'pending' ? initialFilter : 'all')
+      var [kinds, setKinds] = useState(normalizeKinds(initialFilter))
       var [order, setOrder] = useState(initialOrder === 'asc' ? 'asc' : 'desc')
       var [openKey, setOpenKey] = useState(null)
-      var [confirmClear, setConfirmClear] = useState(false)
-      var [clearError, setClearError] = useState(false)
       var [openTurn, setOpenTurn] = useState(undefined)
       var controllerRef = useRef(null)
       var pendingRef = useRef(false)
@@ -3420,26 +3583,6 @@ window.__ModuleLoader__.load({
         })
       }
 
-      function clearAll() {
-        if (!sessionId) return
-        if (controllerRef.current) controllerRef.current.abort()
-        var controller = new AbortController()
-        controllerRef.current = controller
-        requestRecapHistory(sessionId, controller.signal, true).then(function (result) {
-          if (controller.signal.aborted) return
-          if (result.error) {
-            setClearError(true)
-            return
-          }
-          setOpenKey(null)
-          setConfirmClear(false)
-          setClearError(false)
-          setState({ status: 'empty', items: [] })
-        }).catch(function () {
-          if (!controller.signal.aborted) setClearError(true)
-        })
-      }
-
       useEffect(function () {
         load(false)
         var timer = setInterval(function () { load(true) }, 30000)
@@ -3450,8 +3593,8 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       useEffect(function () {
-        if (initialFilter === 'all' || initialFilter === 'summary' || initialFilter === 'progress' || initialFilter === 'pending') {
-          setFilter(initialFilter)
+        if (initialFilter !== undefined && RECAP_KINDS.indexOf(initialFilter) !== -1) {
+          setKinds([initialFilter])
           setOpenKey(null)
         }
       }, [initialFilter, initialFilterRevision])
@@ -3483,8 +3626,6 @@ window.__ModuleLoader__.load({
       useEffect(function () {
         setOpenTurn(undefined)
         setOpenKey(null)
-        setConfirmClear(false)
-        setClearError(false)
       }, [sessionId])
 
       // 展开目标轮次；数据还没回来时先把展开键记下，列表刷新后会落到这一组。
@@ -3511,10 +3652,18 @@ window.__ModuleLoader__.load({
 
       var items = state.items
       var groups = groupRecapEntries(items, order)
+      var showPending = kinds.indexOf('pending') !== -1
+      function showKinds(item) {
+        if (item.kind === 'progress') return kinds.indexOf('progress') !== -1
+        if (item.kind === 'advisor') return kinds.indexOf('review') !== -1
+        return kinds.indexOf('summary') !== -1
+      }
       var summaryCount = 0
       var progressCount = 0
+      var reviewCount = 0
       for (var index = 0; index < items.length; index += 1) {
         if (items[index].kind === 'progress') progressCount += 1
+        else if (items[index].kind === 'advisor') reviewCount += 1
         else summaryCount += 1
       }
 
@@ -3526,7 +3675,7 @@ window.__ModuleLoader__.load({
         if (group.turn < currentTurn - pendingTurns + 1 || group.turn > currentTurn) return false
         for (var pendingIndex = 0; pendingIndex < group.entries.length; pendingIndex += 1) {
           var entry = group.entries[pendingIndex]
-          if (entry.kind === 'progress') continue
+          if (entry.kind === 'progress' || entry.kind === 'advisor') continue
           if (entry.kind === 'question') return true
           if (typeof entry.question === 'string' && entry.question !== '') return true
           if (typeof entry.assistant === 'string' && RECAP_NEXT_STEP_RE.test(entry.assistant.trim())) return true
@@ -3545,22 +3694,16 @@ window.__ModuleLoader__.load({
       for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
         var group = groups[groupIndex]
         var pending = groupPending(group)
-        var entries
-        if (filter === 'pending') {
-          if (!pending) continue
-          entries = group.entries
-        } else {
-          entries = group.entries.filter(function (item) {
-            if (filter === 'progress') return item.kind === 'progress'
-            if (filter === 'summary') return item.kind !== 'progress'
-            return true
-          })
-        }
+        // 「待跟进」是轮次级标记：勾上它时只留被标记的轮次，再按类型过滤组内条目。
+        if (showPending && !pending) continue
+        var entries = group.entries.filter(function (item) { return showKinds(item) })
         if (entries.length === 0) continue
         var shownProgress = 0
         var shownSummary = 0
+        var shownReview = 0
         for (var entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
           if (entries[entryIndex].kind === 'progress') shownProgress += 1
+          else if (entries[entryIndex].kind === 'advisor') shownReview += 1
           else shownSummary += 1
         }
         visibleGroups.push({
@@ -3571,6 +3714,7 @@ window.__ModuleLoader__.load({
           entries: entries,
           shownProgress: shownProgress,
           shownSummary: shownSummary,
+          shownReview: shownReview,
           pending: pending,
         })
         visibleCount += entries.length
@@ -3596,13 +3740,14 @@ window.__ModuleLoader__.load({
       }
       var expandedKey = openTurn === undefined ? newestKey : openTurn
 
-      function chooseFilter(id) {
-        setFilter(id)
+      // 多选：点一下开关这一类；至少留一类，全部关掉没有意义。
+      function toggleKind(id) {
+        var next = kinds.indexOf(id) === -1 ? kinds.concat([id]) : kinds.filter(function (item) { return item !== id })
+        if (next.length === 0) return
+        setKinds(next)
         setOpenKey(null)
-        setConfirmClear(false)
-        setClearError(false)
         setOpenTurn(undefined)
-        if (typeof props.onFilterChange === 'function') props.onFilterChange(id)
+        if (typeof props.onFilterChange === 'function') props.onFilterChange(next)
       }
 
       function chooseOrder(id) {
@@ -3683,10 +3828,40 @@ window.__ModuleLoader__.load({
         ])
       }
 
+      function advisorDetail(item) {
+        var model = typeof item.modelName === 'string' && item.modelName !== ''
+          ? item.modelName
+          : (typeof item.model === 'string' ? item.model : '')
+        var steps = typeof item.steps === 'number' && item.steps > 0 ? String(item.steps) : ''
+        var duration = typeof item.durationMs === 'number' && item.durationMs > 0
+          ? formatDuration(item.durationMs, t)
+          : ''
+        var summary = typeof item.summary === 'string' ? item.summary.trim() : ''
+        var lines = typeof item.summary === 'string' ? item.summary.split('\n').length : 0
+        return h('div', { key: 'detail', className: 'wdxh-detail' }, [
+          // 行内折叠成一行后，展开时行里就是全文；这里只补行数和元信息。
+          lines > 1 ? h('p', { key: 'lines', className: 'wdxh-line wdxh-adviceMeta' },
+            trf(t, 'panel.recapReviewLines', { count: lines }, '共 ' + lines + ' 行')) : null,
+          model !== '' ? h('p', { key: 'model', className: 'wdxh-line' }, [
+            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapReviewModel', '顾问模型')),
+            model,
+          ]) : null,
+          steps !== '' ? h('p', { key: 'steps', className: 'wdxh-line' }, [
+            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapReviewSteps', '距上次审阅')),
+            trf(t, 'progress.stepsCount', { count: steps }, steps + ' 步'),
+          ]) : null,
+          duration !== '' ? h('p', { key: 'duration', className: 'wdxh-line' }, [
+            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapReviewDuration', '用时')),
+            duration,
+          ]) : null,
+        ])
+      }
+
       function entryRow(item) {
         var key = recapItemKey(item)
         var open = openKey === key
         var isProgress = item.kind === 'progress'
+        var isAdvisor = item.kind === 'advisor'
         var interval = isProgress ? progressIntervalText(item, t, 'short') : ''
         return h('li', { key: key, className: 'wdxp-item' }, [
           h('button', {
@@ -3701,22 +3876,29 @@ window.__ModuleLoader__.load({
               h('span', {
                 key: 'dot',
                 className: 'wdxh-kindDot',
-                'data-kind': isProgress ? 'progress' : (item.degraded === true ? 'local' : 'summary'),
+                'data-kind': isProgress ? 'progress' : (isAdvisor ? 'advisor' : (item.degraded === true ? 'local' : 'summary')),
                 'aria-hidden': 'true',
               }),
               h('span', { key: 'label' }, isProgress
                 ? tr(t, 'panel.recapTagProgress', '进度')
-                : (item.degraded === true
-                    ? tr(t, 'panel.recapTagLocal', '本地摘要')
-                    : tr(t, 'panel.recapTagSummary', '摘要'))),
+                : (isAdvisor
+                    ? tr(t, 'panel.recapTagReview', '审阅')
+                    : (item.degraded === true
+                        ? tr(t, 'panel.recapTagLocal', '本地摘要')
+                        : tr(t, 'panel.recapTagSummary', '摘要')))),
             ]),
-            h('span', { key: 'text', className: 'wdxp-rowText' }, item.summary),
+            // 审阅建议可能很长（最多 300 词）：未展开时行内只折叠显示首行，
+            // 点行展开后这一行就是全文，避免一屏被一条建议占满。
+            h('span', {
+              key: 'text',
+              className: isAdvisor && !open ? 'wdxp-rowText wdxp-rowTextClamp' : 'wdxp-rowText',
+            }, item.summary),
             h('span', { key: 'meta', className: 'wdxp-rowMetaCol' }, [
               h('span', { key: 'time', className: 'wdxp-rowMeta' }, formatRecapTime(item.at)),
               interval !== '' ? h('span', { key: 'interval', className: 'wdxp-rowInterval' }, interval) : null,
             ]),
           ]),
-          open ? (isProgress ? progressDetail(item) : recapDetail(item)) : null,
+          open ? (isProgress ? progressDetail(item) : (isAdvisor ? advisorDetail(item) : recapDetail(item))) : null,
         ])
       }
 
@@ -3750,6 +3932,9 @@ window.__ModuleLoader__.load({
             group.shownSummary > 0
               ? h('span', { key: 'summary', className: 'wdxp-groupCount' }, trf(t, 'panel.recapGroupSummary', { count: group.shownSummary }, '摘要 ' + group.shownSummary))
               : null,
+            group.shownReview > 0
+              ? h('span', { key: 'review', className: 'wdxp-groupCount' }, trf(t, 'panel.recapGroupReview', { count: group.shownReview }, '审阅 ' + group.shownReview))
+              : null,
             group.pending
               ? h('span', {
                   key: 'pending',
@@ -3780,7 +3965,7 @@ window.__ModuleLoader__.load({
         body = h('div', { key: 'error', className: 'wdxp-rows' }, [
           h('p', { key: 'message', className: 'wdxp-note' },
             state.code === 'route-missing'
-              ? tr(t, 'panel.recapRouteMissing', '回顾历史路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH')
+              ? tr(t, 'panel.recapRouteMissing', '回顾历史路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH')
               : tr(t, 'panel.recapError', '回顾历史读取失败')),
           state.code === 'route-missing'
             ? null
@@ -3797,23 +3982,25 @@ window.__ModuleLoader__.load({
           : tr(t, 'panel.recapNoSession', '先打开一个会话'))
       } else {
         var list = visibleGroups.length === 0
-          ? h('p', { key: 'filterEmpty', className: 'wdxp-note' }, filter === 'pending'
+          ? h('p', { key: 'filterEmpty', className: 'wdxp-note' }, showPending
               ? (!summaryEnabled
                   ? tr(t, 'panel.recapPendingNoSummary', '语义摘要已关闭；待跟进标记来自摘要记录，打开摘要后才会出现')
                   : (running
                       ? tr(t, 'panel.recapPendingRunning', '正在跑的这轮不标待跟进；已结束的轮次仍会保留')
                       : tr(t, 'panel.recapPendingEmpty', '目前没有待跟进的轮次')))
-              : tr(t, 'panel.recapFilterEmpty', '这个筛选下还没有记录'))
+              : (kinds.length === 1 && kinds[0] === 'review'
+                  ? tr(t, 'panel.recapReviewEmpty', '这个筛选下还没有审阅记录')
+                  : tr(t, 'panel.recapFilterEmpty', '这个筛选下还没有记录')))
           : h('ul', { key: 'groups', className: 'wdxp-groups' }, visibleGroups.map(groupBlock))
         body = h('div', { key: 'rows', className: 'wdxp-rows' }, [
           h('div', { key: 'toolbar', className: 'wdxh-toolbar' }, [
             h('span', { key: 'count', className: 'wdxh-count' },
               trf(t, 'panel.recapCount', { count: visibleCount }, '共 ' + visibleCount + ' 条')),
             h('div', { key: 'filters', className: 'wdxp-filters' }, [
-              pill('all', tr(t, 'panel.recapFilterAll', '全部'), filter === 'all', function () { chooseFilter('all') }, items.length),
-              pill('summary', tr(t, 'panel.recapFilterSummary', '摘要'), filter === 'summary', function () { chooseFilter('summary') }, summaryCount),
-              pill('progress', tr(t, 'panel.recapFilterProgress', '进度'), filter === 'progress', function () { chooseFilter('progress') }, progressCount),
-              pill('pending', tr(t, 'panel.recapFilterPending', '待跟进'), filter === 'pending', function () { chooseFilter('pending') }, pendingCount, pendingCountLabel(pendingCount, t)),
+              pill('summary', tr(t, 'panel.recapFilterSummary', '摘要'), kinds.indexOf('summary') !== -1, function () { toggleKind('summary') }, summaryCount),
+              pill('progress', tr(t, 'panel.recapFilterProgress', '进度'), kinds.indexOf('progress') !== -1, function () { toggleKind('progress') }, progressCount),
+              pill('pending', tr(t, 'panel.recapFilterPending', '待跟进'), kinds.indexOf('pending') !== -1, function () { toggleKind('pending') }, pendingCount, pendingCountLabel(pendingCount, t)),
+              pill('review', tr(t, 'panel.recapFilterReview', '审阅'), kinds.indexOf('review') !== -1, function () { toggleKind('review') }, reviewCount),
             ]),
             h('div', { key: 'order', className: 'wdxp-filters' }, [
               pill('desc', tr(t, 'panel.recapOrderDesc', '最新在前'), order === 'desc', function () { chooseOrder('desc') }),
@@ -3822,29 +4009,28 @@ window.__ModuleLoader__.load({
             h('button', {
               key: 'refresh',
               type: 'button',
-              className: 'wdxp-link',
+              className: 'wdxh-refresh',
+              title: tr(t, 'panel.refresh', '刷新'),
+              'aria-label': tr(t, 'panel.refresh', '刷新'),
               onClick: function () { load(false) },
-            }, tr(t, 'panel.refresh', '刷新')),
-            h('button', {
-              key: 'clear',
-              type: 'button',
-              className: 'wdxp-link',
-              onClick: function () {
-                setClearError(false)
-                setConfirmClear(true)
-              },
-            }, tr(t, 'panel.recapClear', '清空')),
+            }, h('svg', {
+              key: 'icon',
+              viewBox: '0 0 16 16',
+              width: 14,
+              height: 14,
+              fill: 'none',
+              'aria-hidden': 'true',
+              focusable: 'false',
+            }, h('path', {
+              key: 'path',
+              // 刷新弧 + 箭头：2×2 格子里的圆环开口朝右上，箭头指回弧的起点。
+              d: 'M13.2 8a5.2 5.2 0 1 1-1.6-3.75M11.6 1.9v2.6h2.6',
+              stroke: 'currentColor',
+              strokeWidth: 1.4,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+            }))),
           ]),
-          confirmClear
-            ? h('div', { key: 'confirm', className: 'wdxp-confirm' }, [
-                h('span', { key: 'text', className: 'wdxp-confirmText' }, tr(t, 'panel.recapClearConfirm', '删除当前会话的全部摘要和进度记录？')),
-                clearError
-                  ? h('span', { key: 'error', className: 'wdxp-confirmText wdxp-danger' }, tr(t, 'panel.recapClearFailed', '清空失败，请重试'))
-                  : null,
-                h('button', { key: 'yes', type: 'button', className: 'wdxp-link wdxp-danger', onClick: clearAll }, tr(t, 'panel.recapClearYes', '确认清空')),
-                h('button', { key: 'no', type: 'button', className: 'wdxp-link', onClick: function () { setConfirmClear(false); setClearError(false) } }, tr(t, 'panel.recapClearNo', '取消')),
-              ])
-            : null,
           list,
         ])
       }
@@ -3944,7 +4130,7 @@ window.__ModuleLoader__.load({
           setAsking(false)
           if (result.error) {
             var message = result.code === 'route-missing'
-              ? tr(t, 'btw.routeMissing', '旁问路由还没加载：Host 插件没加载这段代码，到设置页点「重载插件并重试」，不用重启 DSH。')
+              ? tr(t, 'btw.routeMissing', '旁问路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。')
               : result.message || tr(t, 'btw.error', '旁问失败')
             updateItem(id, { status: 'error', error: message })
           } else {
@@ -4105,6 +4291,186 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    /**
+     * 右侧面板里的「日志」区：摘要、进度、顾问审阅每次「触发 / 跳过 / 失败」都按时间列出来。
+     *
+     * 数据来自 Host 的 `/api/wdx-relief/trace`（内存环形缓冲，进程重启即清空）。
+     * 顾问状态顺带读 `/api/wdx-relief/advisor`，好把「关了」和「还没到第 N 步」分开。
+     */
+    function TraceSection(props) {
+      var sessionId = props.sessionId
+      var t = props.t
+      var aliveRef = useRef(true)
+      var [state, setState] = useState({ status: 'loading', items: [], error: '' })
+      var [advisorInfo, setAdvisorInfo] = useState(null)
+      var [notice, setNotice] = useState('')
+
+      /** 一次日志读取；404 说明 Host 还没加载这条路由，别裸露成 HTTP 错误。 */
+      async function requestTrace(body) {
+        var response = await fetch(TRACE_PATH, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body || {}),
+        })
+        var payload = await readRouteJson(response)
+        if (!payload || payload.ok !== true) {
+          var failure = payload && payload.error ? payload.error : {}
+          throw new Error(typeof failure.message === 'string' && failure.message !== ''
+            ? failure.message
+            : ('HTTP ' + response.status))
+        }
+        return payload.data || {}
+      }
+
+      function failureText(error) {
+        if (error && error.code === 'route-missing') {
+          return tr(t, 'btw.routeMissing', '旁问路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。')
+        }
+        var detail = error && error.message ? String(error.message) : String(error)
+        return tr(t, 'trace.error', '日志读取失败') + ' · ' + detail
+      }
+
+      async function load(silent) {
+        if (!sessionId) {
+          setState({ status: 'empty', items: [], error: '' })
+          return
+        }
+        if (!silent) setState(function (previous) { return { status: previous.items.length === 0 ? 'loading' : previous.status, items: previous.items, error: '' } })
+        var items = []
+        var failure = ''
+        try {
+          var data = await requestTrace({ sessionId: sessionId, limit: 200 })
+          items = Array.isArray(data.items) ? data.items : []
+        } catch (error) {
+          failure = failureText(error)
+        }
+        var advisorData = null
+        try {
+          advisorData = await requestAdvisor({})
+        } catch (error) {
+          advisorData = null
+        }
+        if (!aliveRef.current) return
+        if (advisorData !== null) setAdvisorInfo(advisorData)
+        if (failure !== '') {
+          setState(function (previous) {
+            return { status: previous.items.length === 0 ? 'error' : previous.status, items: previous.items, error: failure }
+          })
+          return
+        }
+        setState({ status: items.length === 0 ? 'empty' : 'ready', items: items, error: '' })
+      }
+
+      useEffect(function () {
+        aliveRef.current = true
+        setNotice('')
+        void load(false)
+        var timer = setInterval(function () { void load(true) }, 5000)
+        return function () {
+          aliveRef.current = false
+          clearInterval(timer)
+        }
+      }, [sessionId])
+
+      async function clearLog() {
+        var removed = 0
+        try {
+          var data = await requestTrace({ sessionId: sessionId, clear: true })
+          removed = typeof data.removed === 'number' ? data.removed : 0
+        } catch (error) {
+          if (!aliveRef.current) return
+          setNotice(failureText(error))
+          return
+        }
+        if (!aliveRef.current) return
+        setNotice(trf(t, 'trace.cleared', { count: removed }, '已清空 ' + removed + ' 条记录'))
+        setState({ status: 'empty', items: [], error: '' })
+      }
+
+      function clockOf(ms) {
+        var date = new Date(typeof ms === 'number' ? ms : 0)
+        if (isNaN(date.getTime())) return ''
+        function pad(value) { return ('0' + value).slice(-2) }
+        return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds())
+      }
+
+      function advisorStatusText() {
+        if (advisorInfo === null) return ''
+        if (advisorInfo.enabled !== true) return tr(t, 'trace.advisorOff', '顾问：关闭')
+        var selected = advisorInfo.selected
+        if (!selected || typeof selected.model !== 'string' || selected.model === '') return tr(t, 'trace.advisorNoModel', '顾问：没选模型')
+        return trf(t, 'trace.advisorOn', { interval: advisorInfo.interval }, '顾问：开 · 每 ' + advisorInfo.interval + ' 步审一次')
+      }
+
+      var items = state.items
+      var kindLabel = function (kind) {
+        if (kind === 'advisor') return tr(t, 'trace.kind.advisor', '顾问')
+        if (kind === 'progress') return tr(t, 'trace.kind.progress', '进度')
+        return tr(t, 'trace.kind.recap', '摘要')
+      }
+      var eventLabel = function (event) {
+        var fallback = event
+        if (event === 'ready') fallback = '开始'
+        else if (event === 'wait') fallback = '等待'
+        else if (event === 'done') fallback = '完成'
+        else if (event === 'skip') fallback = '跳过'
+        else if (event === 'error') fallback = '失败'
+        return tr(t, 'trace.event.' + event, fallback)
+      }
+
+      var list = null
+      if (state.status === 'loading') {
+        list = h('p', { key: 'loading', className: 'wdxp-note' }, tr(t, 'trace.loading', '正在读取…'))
+      } else if (state.status === 'error') {
+        list = h('p', { key: 'error', className: 'wdxa-error' }, state.error)
+      } else if (state.status === 'empty') {
+        list = h('p', { key: 'empty', className: 'wdxp-note' }, sessionId
+          ? tr(t, 'trace.empty', '还没有记录：摘要写完、进度记上、顾问审阅过之后会出现在这里')
+          : tr(t, 'btw.noSession', '先打开一个会话'))
+      } else {
+        list = h('ul', { key: 'rows', className: 'wdxl-list' }, items.map(function (item) {
+          var meta = []
+          if (item.turn > 0) meta.push(trf(t, 'trace.meta.turnStep', { turn: item.turn, step: item.step || 0 }, '第 ' + item.turn + ' 轮 · 第 ' + (item.step || 0) + ' 步'))
+          if (item.model) meta.push(item.model)
+          if (item.durationMs > 0) meta.push(formatDuration(item.durationMs, t))
+          return h('li', { key: 'trace-' + item.id, className: 'wdxl-row' }, [
+            h('div', { key: 'head', className: 'wdxl-head' }, [
+              h('span', { key: 'kind', className: 'wdxl-kind', 'data-kind': item.kind }, kindLabel(item.kind)),
+              h('span', { key: 'event', className: 'wdxl-badge', 'data-event': item.event }, eventLabel(item.event)),
+              h('span', { key: 'time', className: 'wdxl-time' }, clockOf(item.at)),
+            ]),
+            h('div', { key: 'text', className: 'wdxl-text' + (item.event === 'error' ? ' wdxl-eventError' : '') }, item.text),
+            item.detail ? h('div', { key: 'detail', className: 'wdxl-detail' }, item.detail) : null,
+            meta.length > 0 ? h('div', { key: 'meta', className: 'wdxl-detail' }, meta.join(' · ')) : null,
+          ])
+        }))
+      }
+
+      return h('div', { className: 'wdxp-body' }, [
+        h('div', { key: 'toolbar', className: 'wdxl-toolbar' }, [
+          h('span', { key: 'status', className: 'wdxl-status' }, [
+            advisorStatusText(),
+            trf(t, 'trace.count', { count: items.length }, '共 ' + items.length + ' 条'),
+          ].filter(function (part) { return part !== '' }).join(' · ')),
+          h('button', {
+            key: 'clear',
+            type: 'button',
+            className: 'wdxp-link wdxl-spacer',
+            onClick: function () { void clearLog() },
+          }, tr(t, 'trace.clear', '清空')),
+          h('button', {
+            key: 'refresh',
+            type: 'button',
+            className: 'wdxp-link',
+            onClick: function () { void load(false) },
+          }, tr(t, 'trace.refresh', '刷新')),
+        ]),
+        h('p', { key: 'hint', className: 'wdxp-note' }, tr(t, 'trace.hint', '') + (notice !== '' ? ' · ' + notice : '')),
+        list,
+      ])
+    }
+
     function ReliefPanel(props) {
       var sessionId = props.sessionId
       var modelDirectories = props.modelDirectories
@@ -4121,31 +4487,31 @@ window.__ModuleLoader__.load({
       var progressEnabled = props.progressEnabled !== false
       var configuredPendingTurns = Number(props.pendingTurns)
       var pendingTurns = Number.isFinite(configuredPendingTurns) ? Math.max(1, Math.min(20, Math.round(configuredPendingTurns))) : 3
-      var initialTab = configuredTab === 'btw' ? 'btw' : 'recaps'
+      var initialTab = configuredTab === 'btw' ? 'btw' : (configuredTab === 'trace' ? 'trace' : 'recaps')
       var [tab, setTab] = useState(initialTab)
-      var [recapFilter, setRecapFilter] = useState('all')
+      var [recapKinds, setRecapKinds] = useState(['summary', 'progress'])
       var [recapFilterRevision, setRecapFilterRevision] = useState(0)
       var [recapOrder, setRecapOrder] = useState('desc')
 
       // 从输入框上方那一行跳进来时，直接落到「会话回顾」并按「进度」筛选；
       // 重复点击靠 revision 再触发一次。
       useEffect(function () {
-        if (requestedTab === 'recaps' || requestedTab === 'btw') setTab(requestedTab)
+        if (requestedTab === 'recaps' || requestedTab === 'btw' || requestedTab === 'trace') setTab(requestedTab)
       }, [requestedTab, requestedRevision])
 
       useEffect(function () {
-        if (requestedFilter === 'all' || requestedFilter === 'summary' || requestedFilter === 'progress' || requestedFilter === 'pending') {
-          setRecapFilter(requestedFilter)
+        if (requestedFilter !== undefined && RECAP_KINDS.indexOf(requestedFilter) !== -1) {
+          setRecapKinds([requestedFilter])
           setRecapFilterRevision(function (value) { return value + 1 })
         }
       }, [requestedFilter, requestedRevision])
 
-      // 从输入框上方那一行跳进来：对齐行上正在显示的摘要，切到「全部」，
+      // 从输入框上方那一行跳进来：对齐行上正在显示的摘要，切回默认筛选，
       // 并把这一轮交给列表去展开和重读（不要只筛进度，否则行上的摘要会被藏起来）。
       useEffect(function () {
         if (!(typeof requestedTurn === 'number' && requestedTurn > 0)) return
         setTab('recaps')
-        setRecapFilter('all')
+        setRecapKinds(['summary', 'progress'])
         setRecapFilterRevision(function (value) { return value + 1 })
       }, [requestedTurn, requestedRevision])
 
@@ -4176,6 +4542,16 @@ window.__ModuleLoader__.load({
             className: tabClass('btw'),
             onClick: function () { setTab('btw') },
           }, tr(t, 'section.btw', '旁问')),
+          h('button', {
+            key: 'trace',
+            id: 'wdxp-tab-trace',
+            type: 'button',
+            role: 'tab',
+            'aria-selected': tab === 'trace',
+            'aria-controls': 'wdxp-pane-trace',
+            className: tabClass('trace'),
+            onClick: function () { setTab('trace') },
+          }, tr(t, 'section.trace', '日志')),
         ]),
         h('div', {
           key: 'recaps',
@@ -4188,7 +4564,7 @@ window.__ModuleLoader__.load({
           key: 'recaps-body',
           sessionId: sessionId,
           t: t,
-          initialFilter: recapFilter,
+          initialFilter: recapKinds,
           initialFilterRevision: recapFilterRevision,
           jumpTurn: typeof requestedTurn === 'number' ? requestedTurn : 0,
           jumpRevision: requestedRevision,
@@ -4198,7 +4574,7 @@ window.__ModuleLoader__.load({
           progressEnabled: progressEnabled,
           pendingTurns: pendingTurns,
           currentTurn: currentTurn,
-          onFilterChange: setRecapFilter,
+          onFilterChange: setRecapKinds,
           onOrderChange: setRecapOrder,
         }) : null),
         h('div', {
@@ -4209,6 +4585,14 @@ window.__ModuleLoader__.load({
           className: 'wdxp-pane',
           hidden: tab !== 'btw',
         }, tab === 'btw' ? h(BtwSection, { key: 'btw-body', sessionId: sessionId, t: t, modelDirectories: modelDirectories }) : null),
+        h('div', {
+          key: 'trace',
+          id: 'wdxp-pane-trace',
+          role: 'tabpanel',
+          'aria-labelledby': 'wdxp-tab-trace',
+          className: 'wdxp-pane',
+          hidden: tab !== 'trace',
+        }, tab === 'trace' ? h(TraceSection, { key: 'trace-body', sessionId: sessionId, t: t }) : null),
       ])
     }
 
@@ -4298,8 +4682,9 @@ window.__ModuleLoader__.load({
         numberField('pendingTurns', 3, 1, 20, 1),
         { field: 'recapActivity', format: booleanText, parse: parseBoolean },
         { field: 'recapJobs', format: booleanText, parse: parseBoolean },
-        textField('recapModel'),
-        textField('recapModelChain'),
+        { field: 'advisor', format: booleanText, parse: parseBoolean },
+        choiceField('advisorMode', ADVISOR_MODE_VALUES, 'periodic'),
+        numberField('advisorInterval', 10, 1, 100, 1),
         choiceField('defaultTab', DEFAULT_TAB_VALUES, 'recaps'),
         choiceField('verbosity', VERBOSITY_OPTIONS, 'low'),
         { field: 'actionable', format: booleanText, parse: parseBoolean },
@@ -4341,7 +4726,9 @@ window.__ModuleLoader__.load({
           pendingTurns: model.field('pendingTurns'),
           recapActivity: model.field('recapActivity'),
           recapJobs: model.field('recapJobs'),
-          recapModelChain: model.field('recapModelChain'),
+          advisor: model.field('advisor'),
+          advisorMode: model.field('advisorMode'),
+          advisorInterval: model.field('advisorInterval'),
           defaultTab: model.field('defaultTab'),
           verbosity: model.field('verbosity'),
           actionable: model.field('actionable'),
@@ -4362,7 +4749,10 @@ window.__ModuleLoader__.load({
     function FieldText(props) {
       var t = props.t
       return h('div', { className: 'wdxs-rowText' }, [
-        h('div', { key: 'title', className: 'wdxs-title' }, props.title),
+        h('div', { key: 'title', className: 'wdxs-title' }, [
+          props.title,
+          props.badge ? h('span', { key: 'badge', className: 'wdxs-badge' }, props.badge) : null,
+        ]),
         props.description ? h('div', { key: 'desc', className: 'wdxs-desc' }, props.description) : null,
         props.overridden
           ? h('button', {
@@ -4377,13 +4767,14 @@ window.__ModuleLoader__.load({
 
     function ToggleField(props) {
       var field = props.field
-      var checked = field.text !== 'false'
+      var checked = typeof props.checked === 'boolean' ? props.checked : field.text !== 'false'
       var disabled = props.disabled === true
       return h('div', { className: 'wdxs-row' }, [
         h(FieldText, {
           key: 'text',
           t: props.t,
           title: props.title,
+          badge: props.badge,
           description: props.description,
           overridden: field.overridden === true,
           onReset: props.onReset,
@@ -4474,17 +4865,22 @@ window.__ModuleLoader__.load({
           overridden: field.overridden === true,
           onReset: props.onReset,
         }),
-        h('input', {
-          key: 'input',
-          type: 'number',
-          className: 'wdxs-number',
-          value: field.text,
-          min: props.min,
-          max: props.max,
-          step: props.step,
-          disabled: props.disabled === true,
-          onChange: function (event) { props.onChange(event.target.value) },
-        }),
+        h('div', { key: 'control', className: 'wdxs-numberWrap' }, [
+          h('input', {
+            key: 'input',
+            type: 'number',
+            className: 'wdxs-number',
+            value: field.text,
+            min: props.min,
+            max: props.max,
+            step: props.step,
+            disabled: props.disabled === true,
+            onChange: function (event) { props.onChange(event.target.value) },
+          }),
+          props.suffix
+            ? h('span', { key: 'suffix', className: 'wdxs-unit' }, props.suffix)
+            : null,
+        ]),
       ])
     }
 
@@ -4551,22 +4947,16 @@ window.__ModuleLoader__.load({
       var setLineAdvanced = lineAdvancedState[1]
       var toolAdvanced = toolAdvancedState[0]
       var setToolAdvanced = toolAdvancedState[1]
-      // 摘要/进度模型目录：进设置页时拉一次，改选择时按草稿重新解析，让「实际用哪个」可见。
-      var recapModelsState = useState(null)
-      var recapModels = recapModelsState[0]
-      var setRecapModels = recapModelsState[1]
-      var recapModelsLoadingState = useState(true)
-      var recapModelsLoading = recapModelsLoadingState[0]
-      var setRecapModelsLoading = recapModelsLoadingState[1]
-      var recapModelsErrorState = useState(null)
-      var recapModelsError = recapModelsErrorState[0]
-      var setRecapModelsError = recapModelsErrorState[1]
-      var recapReloadingState = useState(false)
-      var recapReloading = recapReloadingState[0]
-      var setRecapReloading = recapReloadingState[1]
-      var recapReloadResultState = useState(null)
-      var recapReloadResult = recapReloadResultState[0]
-      var setRecapReloadResult = recapReloadResultState[1]
+      // 顾问模型目录：和输入框旁「顾问」芯片的选择共用同一份本地偏好，选完立即生效。
+      var advisorModelsState = useState(null)
+      var advisorModels = advisorModelsState[0]
+      var setAdvisorModels = advisorModelsState[1]
+      var advisorModelsLoadingState = useState(true)
+      var advisorModelsLoading = advisorModelsLoadingState[0]
+      var setAdvisorModelsLoading = advisorModelsLoadingState[1]
+      var advisorModelsErrorState = useState(null)
+      var advisorModelsError = advisorModelsErrorState[0]
+      var setAdvisorModelsError = advisorModelsErrorState[1]
       var disabled = state.writable === false || state.saving === true
       var emptyField = { text: '', overridden: false, invalid: false }
       var enabled = state.enabled || emptyField
@@ -4576,6 +4966,14 @@ window.__ModuleLoader__.load({
       var pendingTurns = state.pendingTurns || emptyField
       var recapActivity = state.recapActivity || emptyField
       var recapJobs = state.recapJobs || emptyField
+      var advisor = state.advisor || emptyField
+      var advisorMode = state.advisorMode || emptyField
+      var advisorInterval = state.advisorInterval || emptyField
+      // 顾问开关的真实状态在本地偏好里（设置页按的那一下），表单里的 `advisor`
+      // 可能还是 false。用表单判断会把「审阅间隔」锁成只读：开关是亮的，数字却改不动。
+      var advisorEnabled = advisorModels && typeof advisorModels.enabled === 'boolean'
+        ? advisorModels.enabled
+        : advisor.text === 'true'
       var defaultTab = state.defaultTab || emptyField
       var verbosity = state.verbosity || emptyField
       var actionable = state.actionable || emptyField
@@ -4588,76 +4986,67 @@ window.__ModuleLoader__.load({
       var toolRepairMaxCorrections = state.toolRepairMaxCorrections || emptyField
       var toolRepairDebugLog = state.toolRepairDebugLog || emptyField
 
-      function recapErrorMessage(error) {
+      function advisorErrorMessage(error) {
         if (error && error.code === 'route-missing') {
-          return tr(t, 'settings.recapModel.routeMissing', 'Host 侧插件还没加载这段路由；点下面的「重载插件」即可，不用重启 DSH。')
+          return tr(t, 'settings.advisorModel.routeMissing', 'Host 侧插件还没加载顾问路由；在插件管理页把插件关掉再打开即可重载，不用重启 DSH。')
         }
         return String((error && error.message) || error)
       }
 
-      /**
-       * 摘要/进度模型是「选完立刻生效」的控件：不走设置表单的保存按钮，
-       * 直接写 Host 的本地偏好（recap-model.json），所以不会出现「选了但
-       * 保存没带上这个字段，刷新又回到原来的」。
-       */
-      function applyRecapModel(next) {
-        var model = next && typeof next.model === 'string' ? next.model : (recapModels ? recapModels.preferred : '')
-        var chain = next && typeof next.chain === 'string' ? next.chain : (recapModels ? recapModels.chain : '')
-        setRecapModelsLoading(true)
-        requestRecapModels({ action: 'set', model: model || '', chain: chain || '' }).then(function (data) {
-          setRecapModels(data)
-          setRecapModelsError(null)
-          setRecapModelsLoading(false)
-        }).catch(function (error) {
-          setRecapModelsError(recapErrorMessage(error))
-          setRecapModelsLoading(false)
-        })
-      }
-
-      function loadRecapModels(attempt) {
+      function loadAdvisorModels(attempt) {
         var tries = typeof attempt === 'number' ? attempt : 0
-        setRecapModelsLoading(true)
-        requestRecapModels({ action: 'catalog' }).then(function (data) {
-          setRecapModels(data)
-          setRecapModelsError(null)
-          setRecapModelsLoading(false)
+        setAdvisorModelsLoading(true)
+        requestAdvisor({ action: 'catalog' }).then(function (data) {
+          setAdvisorModels(data)
+          setAdvisorModelsError(null)
+          setAdvisorModelsLoading(false)
         }).catch(function (error) {
-          // Host 插件刚重载时路由会短暂 404，隔一会儿再试，不让用户反复点。
           if (tries < 3) {
-            setTimeout(function () { loadRecapModels(tries + 1) }, 700)
+            setTimeout(function () { loadAdvisorModels(tries + 1) }, 700)
             return
           }
-          setRecapModelsError(recapErrorMessage(error))
-          setRecapModelsLoading(false)
+          setAdvisorModelsError(advisorErrorMessage(error))
+          setAdvisorModelsLoading(false)
         })
       }
 
-      /**
-       * 重载 Host 侧插件：DSH 的 HMR 会在 profile 重新组合时替换文件已变化的
-       * 已链接包，插件页的启用开关就走这条路。整个 DSH 不用退出。
-       */
-      function reloadRecapPlugin() {
-        if (typeof pluginReload !== 'function' || recapReloading) return
-        setRecapReloading(true)
-        setRecapReloadResult(null)
-        var pending = pluginReload()
-        pending.then(function (result) {
-          setRecapReloading(false)
-          if (!result || result.ok !== true) {
-            var code = result && result.code ? String(result.code) : 'unknown'
-            setRecapReloadResult(trf(t, 'settings.recapModel.reloadFailed', { code: code },
-              '自动重载没成功（{code}）；保存任意设置项，或重启 DSH 一次。'))
-            return
-          }
-          loadRecapModels(0)
+      /** 「无」传空 provider/model；其它按 id 里的斜杠拆开。 */
+      /** 开关按一下就生效：写 Host 的本地偏好，不依赖表单「保存」。 */
+      function toggleAdvisor(next) {
+        setAdvisorModelsLoading(true)
+        requestAdvisor({ action: 'enable', enabled: next === true }).then(function (data) {
+          // 状态芯片读的是全局 store：设置页改完也要同步，否则芯片还显示旧状态。
+          advisorCatalogCache = data
+          advisorStatusStore.set(data)
+          setAdvisorModels(data)
+          setAdvisorModelsError(null)
+          setAdvisorModelsLoading(false)
         }).catch(function (error) {
-          setRecapReloading(false)
-          setRecapReloadResult(String((error && error.message) || error))
+          setAdvisorModelsError(advisorErrorMessage(error))
+          setAdvisorModelsLoading(false)
+        })
+      }
+
+      function applyAdvisorModel(id) {
+        var ref = typeof id === 'string' ? id : ''
+        var slash = ref.indexOf('/')
+        var provider = slash === -1 ? '' : ref.slice(0, slash)
+        var model = slash === -1 ? '' : ref.slice(slash + 1)
+        setAdvisorModelsLoading(true)
+        requestAdvisor({ action: 'set', provider: provider, model: model }).then(function (data) {
+          advisorCatalogCache = data
+          advisorStatusStore.set(data)
+          setAdvisorModels(data)
+          setAdvisorModelsError(null)
+          setAdvisorModelsLoading(false)
+        }).catch(function (error) {
+          setAdvisorModelsError(advisorErrorMessage(error))
+          setAdvisorModelsLoading(false)
         })
       }
 
       useEffect(function () {
-        loadRecapModels(0)
+        loadAdvisorModels(0)
       }, [])
 
       function edit(name, value) {
@@ -4674,6 +5063,9 @@ window.__ModuleLoader__.load({
       var toolRepairLangOptions = TOOLREPAIR_LANGS.map(function (id) {
         return { id: id, label: tr(t, 'settings.toolRepairLang.' + id, id === 'en' ? 'English' : '中文') }
       })
+      var advisorModeOptions = ADVISOR_MODE_VALUES.map(function (id) {
+        return { id: id, label: tr(t, 'settings.advisorMode.' + id, id) }
+      })
       var defaultTabOptions = DEFAULT_TAB_VALUES.map(function (id) {
         return { id: id, label: tr(t, 'settings.defaultTab.' + id, id) }
       })
@@ -4689,132 +5081,42 @@ window.__ModuleLoader__.load({
         }
       })
 
-      function recapSourceLabel(source) {
-        var labels = {
-          preferred: tr(t, 'settings.recapModel.source.preferred', '首选'),
-          first: tr(t, 'settings.recapModel.source.first', '目录第一个'),
-          chain: tr(t, 'settings.recapModel.source.chain', '备选'),
-          fallback: tr(t, 'settings.recapModel.source.fallback', '默认兜底（目录不可用）'),
-        }
-        return labels[source] || source
-      }
-
-      var recapGroups = recapModels && Array.isArray(recapModels.groups) ? recapModels.groups : []
-      var recapPlan = recapModels && Array.isArray(recapModels.plan) ? recapModels.plan : []
-      var recapChoiceOptions = []
-      for (var recapGroupIndex = 0; recapGroupIndex < recapGroups.length; recapGroupIndex += 1) {
-        var recapGroup = recapGroups[recapGroupIndex]
-        if (!recapGroup || !Array.isArray(recapGroup.models)) continue
-        for (var recapModelIndex = 0; recapModelIndex < recapGroup.models.length; recapModelIndex += 1) {
-          var recapEntry = recapGroup.models[recapModelIndex]
-          if (!recapEntry || typeof recapEntry.id !== 'string') continue
-          var recapId = recapGroup.id + '/' + recapEntry.id
-          var recapName = recapEntry.name || recapEntry.id
-          var recapProviderName = recapGroup.name || recapGroup.id
-          recapChoiceOptions.push({
-            id: recapId,
-            // 同一个模型名可能挂在多个 provider 下，触发按钮上也带上 provider。
-            text: recapName + ' · ' + recapProviderName,
-            label: h('span', { className: 'wdxs-item' }, [
-              h('span', { key: 'name', className: 'wdxs-itemName' }, recapName),
-              h('span', { key: 'desc', className: 'wdxs-itemDesc' }, recapProviderName),
-            ]),
+      var advisorGroups = advisorModels && Array.isArray(advisorModels.groups) ? advisorModels.groups : []
+      var advisorChoiceOptions = [{
+        id: '',
+        text: tr(t, 'settings.advisorModel.none', '无（不使用顾问）'),
+      }]
+      for (var advisorGroupIndex = 0; advisorGroupIndex < advisorGroups.length; advisorGroupIndex += 1) {
+        var advisorGroup = advisorGroups[advisorGroupIndex]
+        if (!advisorGroup || !Array.isArray(advisorGroup.models)) continue
+        for (var advisorModelIndex = 0; advisorModelIndex < advisorGroup.models.length; advisorModelIndex += 1) {
+          var advisorEntry = advisorGroup.models[advisorModelIndex]
+          if (!advisorEntry || typeof advisorEntry.id !== 'string' || advisorEntry.id === '') continue
+          advisorChoiceOptions.push({
+            id: advisorGroup.id + '/' + advisorEntry.id,
+            text: (advisorEntry.name || advisorEntry.id) + ' · ' + (advisorGroup.name || advisorGroup.id),
           })
         }
       }
-
-      var recapModelOptions = recapChoiceOptions.slice()
-      var savedRecapModel = recapModels && typeof recapModels.preferred === 'string' ? recapModels.preferred : ''
-      var savedRecapKnown = recapModelOptions.some(function (option) { return option.id === savedRecapModel })
-      if (savedRecapModel !== '' && !savedRecapKnown) {
-        recapModelOptions.push({
-          id: savedRecapModel,
-          text: savedRecapModel + tr(t, 'settings.recapModel.unavailable', '（不可用）'),
-          label: savedRecapModel,
+      var advisorSelected = advisorModels && advisorModels.selected ? advisorModels.selected : null
+      var advisorModelValue = advisorSelected
+        ? advisorSelected.provider + '/' + advisorSelected.model
+        : ''
+      var advisorModelPlaceholder = advisorModelsLoading
+        ? tr(t, 'settings.advisorModel.loading', '正在读取模型目录…')
+        : advisorModelsError !== null
+          ? tr(t, 'settings.advisorModel.unavailable', '模型目录读不出来；在插件管理页把插件关掉再打开（重载 Host）后重试')
+          : ''
+      if (advisorChoiceOptions.length === 1 && advisorModelPlaceholder !== '') {
+        advisorChoiceOptions.push({ id: 'advisor-placeholder', text: advisorModelPlaceholder })
+      }
+      var advisorValueKnown = advisorChoiceOptions.some(function (option) { return option.id === advisorModelValue })
+      if (advisorModelValue !== '' && !advisorValueKnown) {
+        advisorChoiceOptions.push({
+          id: advisorModelValue,
+          text: advisorModelValue + tr(t, 'settings.advisorModel.unavailableModel', '（不在当前目录）'),
         })
       }
-      var recapModelPlaceholder = recapModelsLoading
-        ? tr(t, 'settings.recapModel.loading', '正在读取模型目录…')
-        : recapModelsError !== null
-          ? tr(t, 'settings.recapModel.unavailableShort', '模型目录不可用；先点重载插件，再不行重启 DSH')
-          : tr(t, 'settings.recapModel.empty', '暂无可用模型')
-      if (recapModelOptions.length === 0) {
-        recapModelOptions = [{ id: '', text: recapModelPlaceholder, label: recapModelPlaceholder }]
-      }
-      // 没有保存过就默认选目录里的第一个；选了就钉住，不再有「自动」。
-      // Host 解析出来的首选（可能是目录第一个）优先，保证显示就是实际生效的。
-      var effectivePreferred = recapPlan.length > 0 ? recapPlan[0].provider + '/' + recapPlan[0].model : ''
-      var recapModelValue = savedRecapModel !== ''
-        ? savedRecapModel
-        : (effectivePreferred || (recapChoiceOptions[0] ? recapChoiceOptions[0].id : ''))
-      var recapModelDisabled = disabled || recapChoiceOptions.length === 0
-
-      var recapNoFallbackLabel = tr(t, 'settings.recapModel.noFallback', '不使用（失败直接本地）')
-      var recapChainText = recapModels && typeof recapModels.chain === 'string' ? recapModels.chain : ''
-      var recapFallbackOptions = [{
-        id: '',
-        text: recapNoFallbackLabel,
-        label: h('span', { className: 'wdxs-item' }, [
-          h('span', { key: 'name', className: 'wdxs-itemName' }, recapNoFallbackLabel),
-          h('span', { key: 'desc', className: 'wdxs-itemDesc' }, tr(t, 'settings.recapModel.noFallbackDesc', '主模型失败就直接退回本地摘要')),
-        ]),
-      }].concat(recapChoiceOptions)
-      var recapFallbackKnown = recapFallbackOptions.some(function (option) { return option.id === recapChainText })
-      if (recapChainText !== '' && !recapFallbackKnown) {
-        recapFallbackOptions.push({
-          id: recapChainText,
-          text: trf(t, 'settings.recapModel.customFallback', { value: recapChainText }, '自定义：{value}'),
-          label: recapChainText,
-        })
-      }
-
-      var recapPlanRows = recapPlan.map(function (entry, index) {
-        return h('li', {
-          key: String(index) + ':' + entry.provider + '/' + entry.model,
-          style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'baseline' },
-        }, [
-          h('span', { key: 'index', style: { color: 'var(--dsw-alias-label-caption)' } }, String(index + 1) + '.'),
-          h('span', { key: 'name' }, entry.name || entry.model),
-          h('span', { key: 'meta', style: { color: 'var(--dsw-alias-label-caption)' } },
-            '· ' + (entry.providerName || entry.provider) + ' · ' + recapSourceLabel(entry.source)),
-        ])
-      })
-      var recapPlanPreview = h('div', {
-        key: 'recapModelPreview',
-        className: 'wdxs-desc',
-        style: { paddingBottom: '16px' },
-      }, [
-        h('span', { key: 'title', style: { display: 'block', fontWeight: '600' } }, [
-          tr(t, 'settings.recapModel.planTitle', '实际使用顺序'),
-          h('span', { key: 'instant', style: { marginLeft: '6px', fontWeight: '400', color: 'var(--dsw-alias-label-caption)' } },
-            tr(t, 'settings.recapModel.instant', '即时生效')),
-        ]),
-        recapModelsLoading
-          ? h('span', { key: 'loading', style: { display: 'block' } }, tr(t, 'settings.recapModel.loading', '正在读取模型目录…'))
-          : recapModelsError !== null
-            ? h('div', { key: 'error', style: { display: 'block' } }, [
-                h('span', { key: 'text', style: { display: 'block' } }, trf(t, 'settings.recapModel.error', { reason: recapModelsError }, '读取失败：' + recapModelsError)),
-                typeof pluginReload === 'function'
-                  ? h('button', {
-                      key: 'reload',
-                      type: 'button',
-                      className: 'wdxs-reset',
-                      style: { marginTop: '4px' },
-                      disabled: recapReloading,
-                      onClick: reloadRecapPlugin,
-                    }, recapReloading
-                      ? tr(t, 'settings.recapModel.reloading', '正在重载插件…')
-                      : tr(t, 'settings.recapModel.reload', '重载插件并重试（不用重启 DSH）'))
-                  : null,
-                recapReloadResult
-                  ? h('span', { key: 'reloadResult', style: { display: 'block', color: 'var(--dsw-alias-label-tertiary)' } }, recapReloadResult)
-                  : null,
-              ])
-            : recapPlanRows.length === 0
-              ? h('span', { key: 'empty', style: { display: 'block' } }, tr(t, 'settings.recapModel.empty', '暂无可用模型'))
-              : h('ol', { key: 'plan', style: { display: 'flex', flexDirection: 'column', gap: '2px', margin: '4px 0', padding: 0, listStyle: 'none' } }, recapPlanRows),
-        h('span', { key: 'fallback', style: { display: 'block' } }, tr(t, 'settings.recapModel.fallback', '以上都失败 → 本地摘要，不再换模型')),
-      ])
 
       var formLabels = {
         unavailable: tr(t, 'form.unavailable', '配置暂不可用。'),
@@ -4949,33 +5251,75 @@ window.__ModuleLoader__.load({
                 ])
               : null,
           ]),
-          h('div', { key: 'recapModelGroup', className: 'wdxs-group' }, [
-            h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.group.recapModel', '摘要与进度模型')),
-            h(SelectField, {
-              key: 'recapModel',
+          h('div', { key: 'advisor', className: 'wdxs-group' }, [
+            h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.group.advisor', '顾问')),
+            h(ToggleField, {
+              key: 'advisor',
               t: t,
-              title: tr(t, 'settings.recapModel.title', '摘要与进度模型'),
-              description: tr(t, 'settings.recapModel.description', ''),
-              options: recapModelOptions,
-              value: recapModelValue,
-              overridden: recapModels !== null && recapModels.saved === true,
-              disabled: recapModelDisabled || recapModelsLoading,
-              onChange: function (next) { applyRecapModel({ model: next }) },
-              onReset: function () { applyRecapModel({ model: '' }) },
+              title: tr(t, 'settings.advisor.title', '顾问'),
+              badge: 'Beta',
+              description: tr(t, 'settings.advisor.description', ''),
+              field: advisor,
+              checked: advisorModels && typeof advisorModels.enabled === 'boolean'
+                ? advisorModels.enabled
+                : undefined,
+              disabled: disabled || advisorModelsLoading,
+              onChange: function (next) { toggleAdvisor(next) },
+              onReset: function () { toggleAdvisor(false) },
             }),
-            recapPlanPreview,
             h(SelectField, {
-              key: 'modelChain',
+              key: 'advisorModel',
               t: t,
-              title: tr(t, 'settings.recapModel.fallbackTitle', '失败后备选（可选）'),
-              description: tr(t, 'settings.recapModel.fallbackDescription', '主模型失败时再试它；不设置就直接退回本地摘要'),
-              options: recapFallbackOptions,
-              value: recapChainText,
-              overridden: recapModels !== null && typeof recapModels.chain === 'string' && recapModels.chain !== '',
-              disabled: disabled || recapModelsLoading,
-              onChange: function (next) { applyRecapModel({ chain: next }) },
-              onReset: function () { applyRecapModel({ chain: '' }) },
+              title: tr(t, 'settings.advisorModel.title', '顾问模型'),
+              description: tr(t, 'settings.advisorModel.description', '输入框旁「顾问」芯片和这里是同一个选择；选完立即生效，不用点保存'),
+              options: advisorChoiceOptions,
+              value: advisorModelValue,
+              overridden: advisorModels !== null && advisorModels.saved === true,
+              disabled: disabled || advisorModelsLoading,
+              onChange: function (next) {
+                if (next === 'advisor-placeholder') return
+                applyAdvisorModel(next)
+              },
+              onReset: function () { applyAdvisorModel('') },
             }),
+            advisorModelsError !== null
+              ? h('div', {
+                  key: 'advisorModelError',
+                  className: 'wdxs-desc',
+                  style: { color: 'var(--dsw-alias-state-error-primary)' },
+                }, advisorModelsError)
+              : null,
+            h(SelectField, {
+              key: 'advisorMode',
+              t: t,
+              title: tr(t, 'settings.advisorMode.title', '顾问介入方式'),
+              description: tr(t, 'settings.advisorMode.description', ''),
+              options: advisorModeOptions,
+              value: advisorMode.text || 'periodic',
+              overridden: advisorMode.overridden === true,
+              disabled: disabled || advisorModelsLoading || !advisorEnabled,
+              onChange: function (next) { edit('advisorMode', next) },
+              onReset: function () { reset('advisorMode') },
+            }),
+            h(NumberField, {
+              key: 'advisorInterval',
+              t: t,
+              title: tr(t, 'settings.advisorInterval.title', '审阅间隔'),
+              description: tr(t, 'settings.advisorInterval.description', ''),
+              field: advisorInterval,
+              min: 1,
+              max: 100,
+              step: 1,
+              suffix: tr(t, 'settings.advisorInterval.unit', '步'),
+              disabled: disabled || advisorModelsLoading || !advisorEnabled,
+              onChange: function (next) { edit('advisorInterval', next) },
+              onReset: function () { reset('advisorInterval') },
+            }),
+            h('div', {
+              key: 'note',
+              className: 'wdxs-desc',
+              style: { paddingBottom: '16px' },
+            }, tr(t, 'settings.advisor.note', '')),
           ]),
           h('div', { key: 'toolRepair', className: 'wdxs-group' }, [
             h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'reply.group.toolRepair', '工具调用守卫')),
@@ -5108,14 +5452,519 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    // ------------------------------------------------------- 顾问模式 UI
+
+    /** 顾问当前状态：enabled + 是否选了模型。芯片的状态点订阅它。 */
+    var advisorCatalogInflight = false
+    var advisorStatusCache = null
+    function advisorStatusSnapshot() {
+      if (advisorStatusCache !== null) return advisorStatusCache
+      var payload = advisorStatusStore.lastPayload
+      var selected = payload && payload.selected ? payload.selected : null
+      advisorStatusCache = {
+        hasData: payload !== null,
+        failed: advisorStatusStore.failed,
+        enabled: advisorStatusStore.enabled,
+        selectedName: advisorSelectedName(selected),
+      }
+      return advisorStatusCache
+    }
+
+    function getServerSnapshot() {
+      return advisorStatusSnapshot()
+    }
+
+    var advisorStatusStore = {
+      enabled: false,
+      failed: false,
+      key: '',
+      listeners: new Set(),
+      lastPayload: null,
+      set: function (payload) {
+        var enabled = payload && typeof payload.enabled === 'boolean' ? payload.enabled : false
+        var selected = payload && payload.selected ? payload.selected : null
+        var name = advisorSelectedName(selected)
+        var key = enabled + '|' + (selected ? [selected.provider || '', selected.model || '', name].join('|') : '')
+        this.lastPayload = payload || null
+        // 对外可见的状态没变就保持同一个快照对象：useSyncExternalStore 要求
+        // getSnapshot 在两次通知之间身份稳定，否则 React 会反复判定「有变化」。
+        // failed 参与判断：失败后第一次拿到数据必须重算、并清掉失败态。
+        if (this.key === key && this.failed === false && advisorStatusCache !== null) return
+        this.key = key
+        this.enabled = enabled
+        this.failed = false
+        advisorStatusCache = null
+        this.notify()
+      },
+      /** 目录读不出来且还没有旧数据时，让芯片显示失败态并留一个重试入口。 */
+      setFailed: function () {
+        if (this.failed || this.lastPayload !== null) return
+        this.failed = true
+        advisorStatusCache = null
+        this.notify()
+      },
+      notify: function () {
+        var listeners = Array.from(this.listeners)
+        for (var index = 0; index < listeners.length; index += 1) listeners[index]()
+      },
+      subscribe: function (listener) {
+        this.listeners.add(listener)
+        var self = this
+        return function () { self.listeners.delete(listener) }
+      },
+    }
+
+    function useAdvisorStatus() {
+      var subscribe = React.useCallback(function (notify) {
+        return advisorStatusStore.subscribe(notify)
+      }, [])
+      var getSnapshot = React.useCallback(function () { return advisorStatusSnapshot() }, [])
+      return React.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
+    }
+
+    /**
+     * 顾问状态常驻组件：不渲染可见内容，负责两件事——
+     * 1. 目录还没拉过时自己拉一次，填全局顾问状态 store（状态芯片、选择浮层共享）；
+     * 2. 挂上顾问这一组的样式。composer 上的状态芯片和选择浮层都靠它。
+     */
+    function AdvisorStyleHost(props) {
+      var status = useAdvisorStatus()
+      // 目录按主模型过滤，主模型是会话级的：请求必须带上 sessionId，
+      // 让 Host 用这条会话的模型而不是部署默认模型来过滤。
+      var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+
+      // 这个常驻组件挂在 overlay 槽里，是每条会话唯一的常驻挂载点：目录还没拉过
+      // 就自己拉一次填 store（芯片只读 store，不打开浮层也得有数据）。
+      // inflight 标志防重复：StrictMode 双挂载/重渲染时只发一次。
+      useEffect(function () {
+        if (advisorCatalogInflight || advisorStatusStore.lastPayload !== null) return undefined
+        advisorCatalogInflight = true
+        var alive = true
+        function finish(data) {
+          advisorCatalogInflight = false
+          if (!alive) return
+          advisorCatalogCache = data
+          advisorStatusStore.set(data)
+        }
+        function fail(failure) {
+          advisorCatalogInflight = false
+          // 有旧数据就继续显示旧状态；一次都没成功过才让芯片进失败态（点一下重试）。
+          advisorStatusStore.setFailed()
+          if (typeof console !== 'undefined' && console.error) {
+            console.error('[wdx-advisor-status] catalog 拉取失败:', failure)
+          }
+        }
+        requestAdvisor({ action: 'catalog', sessionId: sessionId }).then(finish).catch(fail)
+        return function () { alive = false }
+      }, [status && status.hasData, sessionId])
+
+      // 组件本身不渲染可见内容，只把这一组的样式挂进 DOM，芯片和浮层才有人管。
+      return h(PluginStyles, { key: 'style', scope: 'advisor' })
+    }
+
+    /** 顾问选择器的打开状态：输入框旁的「顾问」芯片负责打开，浮层负责渲染。 */
+    var advisorPickerStore = {
+      open: false,
+      listeners: new Set(),
+      set: function (open) {
+        if (this.open === open) return
+        this.open = open
+        var listeners = Array.from(this.listeners)
+        for (var index = 0; index < listeners.length; index += 1) listeners[index]()
+      },
+      subscribe: function (listener) {
+        this.listeners.add(listener)
+        var self = this
+        return function () { self.listeners.delete(listener) }
+      },
+    }
+
+    /** 打开顾问选择浮层（芯片点击调用）。 */
+    function openAdvisorPicker() {
+      advisorPickerStore.set(true)
+    }
+
+    /** 芯片既是入口也是开关：再点一下关掉浮层。 */
+    function toggleAdvisorPicker() {
+      advisorPickerStore.set(!advisorPickerStore.open)
+    }
+
+    /** 最近一次拿到的顾问目录；打开时先显示旧数据，避免闪一下空白。 */
+    var advisorCatalogCache = null
+
+    var CHECK = primitives && primitives.IconCheckOutlineRegular
+
+    function useAdvisorPickerOpen() {
+      if (typeof React.useSyncExternalStore !== 'function') {
+        var pair = useState(advisorPickerStore.open)
+        useEffect(function () {
+          return advisorPickerStore.subscribe(function () { pair[1](advisorPickerStore.open) })
+        }, [])
+        return pair[0]
+      }
+      return React.useSyncExternalStore(
+        function (notify) { return advisorPickerStore.subscribe(notify) },
+        function () { return advisorPickerStore.open },
+        function () { return false },
+      )
+    }
+
+    function advisorErrorText(failure, t) {
+      if (failure && failure.code === 'route-missing') {
+        return tr(t, 'advisor.routeMissing', '顾问选择路由还没加载：在插件管理页把插件关掉再打开即可重载，不用重启 DSH。')
+      }
+      return String((failure && failure.message) || failure)
+    }
+
+    function advisorSelectedName(selected) {
+      if (!selected || typeof selected.model !== 'string' || selected.model === '') return ''
+      return typeof selected.name === 'string' && selected.name !== '' ? selected.name : selected.model
+    }
+
+    /**
+     * 状态芯片要显示什么。顾问选择已经完全从模型菜单里拆出来，这颗芯片就是唯一的
+     * 入口和状态显示：目录还没回来时返回 null（避免闪一个错的状态），之后一直显示。
+     * - 开着、选了模型：蓝点 + 模型名
+     * - 开着、还没选：橙点 + 「未选」
+     * - 关着：灰点 + 模型名（或「未启用」，点了可以选模型/查看）
+     * - 目录读取失败且没有旧数据：红点 + 「读取失败」，点一下重试
+     * @param {{hasData: boolean, failed?: boolean, enabled: boolean, selectedName: string}|null} status 顾问状态快照
+     * @param {Function} t 当前 locale 的翻译函数
+     * @returns {{state: 'on'|'unselected'|'off', value: string, title: string}|null}
+     */
+    function advisorChipView(status, t) {
+      if (!status) return null
+      if (status.hasData !== true) {
+        if (status.failed !== true) return null
+        return {
+          state: 'error',
+          showLabel: true,
+          value: tr(t, 'advisor.chipFailed', '读取失败'),
+          title: tr(t, 'advisor.chipFailedTitle', '顾问目录读取失败；点一下重试'),
+        }
+      }
+      var on = status.enabled === true
+      var name = typeof status.selectedName === 'string' ? status.selectedName : ''
+      var state = on ? (name === '' ? 'unselected' : 'on') : 'off'
+      // 没选顾问时直接写「不用顾问」：它和浮层第一项同名，也不用「顾问 未选」这种别扭读法。
+      var value = name !== ''
+        ? name
+        : (on ? tr(t, 'advisor.none', '不用顾问') : tr(t, 'advisor.disabled', '未启用'))
+      var showLabel = name !== '' || !on
+      var title = !on
+        ? (name === ''
+            ? tr(t, 'advisor.chipOffEmpty', '顾问已关闭、还没选模型；点一下选顾问（到插件设置里打开总开关后才会审阅）')
+            : tr(t, 'advisor.chipOff', '顾问已关闭；点一下查看已选的顾问'))
+        : (name === ''
+            ? tr(t, 'advisor.chipPick', '顾问已开启，还没选模型；点一下选顾问')
+            : trf(t, 'advisor.chipCurrent', { model: name }, '当前顾问：' + name + '；点一下换'))
+      return { state: state, showLabel: showLabel, value: value, title: title }
+    }
+
+    /**
+     * composer 工具行里的顾问状态芯片：顾问选择的唯一入口，常驻在模型选择器左边。
+     * 点一下打开选择浮层；状态（开没开、选了哪个模型）不用打开任何菜单就看得到。
+     */
+    function AdvisorStatusChip(props) {
+      var t = props.t
+      var status = useAdvisorStatus()
+      var view = advisorChipView(status, t)
+      if (view === null) return null
+      return h('button', {
+        type: 'button',
+        className: 'wdxa-chip',
+        'data-wdx-advisor-chip': true,
+        'aria-haspopup': 'dialog',
+        'aria-label': view.title,
+        title: view.title,
+        'data-state': view.state,
+        onClick: function () { toggleAdvisorPicker() },
+      }, [
+        h('span', { key: 'dot', className: 'wdxa-chipDot', 'data-state': view.state }),
+        view.showLabel
+          ? h('span', { key: 'label', className: 'wdxa-chipLabel' }, tr(t, 'advisor.rowLabel', '顾问'))
+          : null,
+        h('span', { key: 'name', className: 'wdxa-chipName', 'data-state': view.state }, view.value),
+      ])
+    }
+
+    /**
+     * 顾问选择浮层。
+     *
+     * 顾问选择已经完全从模型菜单里拆出来：芯片点击直接打开这里，不再经过模型
+     * 菜单。浮层挂在输入框 overlay 槽上，用绝对定位的卡片，不依赖父级裁剪；
+     * 具体贴哪一侧、朝上还是朝下由下面的布局 effect 决定。
+     */
+    function AdvisorPicker(props) {
+      var t = props.t
+      var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+      var open = useAdvisorPickerOpen()
+      var payloadState = useState(advisorCatalogCache)
+      var payload = payloadState[0]
+      var setPayload = payloadState[1]
+      var loadingState = useState(false)
+      var loading = loadingState[0]
+      var setLoading = loadingState[1]
+      var savingState = useState(false)
+      var saving = savingState[0]
+      var setSaving = savingState[1]
+      var errorState = useState(null)
+      var error = errorState[0]
+      var setError = errorState[1]
+      var cardRef = useRef(null)
+      var backdropRef = useRef(null)
+
+      // 弹层要贴着触发它的顾问芯片：视线就在芯片上；弹层跑到屏幕顶上会被
+      // 会话内容压住，第一项也够不着。overlay 槽是输入框卡片顶边一条 0 高度锚点，浮层自己
+      // 定位；这里用锚点 + 芯片两个 rect（同一套视口坐标）算出相对锚点
+      // 的 right / top / bottom，不用 position:fixed，免得被祖先的
+      // transform 或 backdrop-filter 拽成另一个坐标系。
+      // 芯片找不到时退回「锚点两侧空间」：上方够 200px 就向上，否则向下。
+      useLayoutEffect(function () {
+        if (!open) return undefined
+        var node = cardRef.current
+        var backdrop = backdropRef.current
+        if (!node || !backdrop) return undefined
+
+        function findTrigger() {
+          if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null
+          // 触发入口就是 composer 工具行里的顾问芯片，优先贴着它定位；
+          // 拿不到时退回模型选择器（弹层至少还在输入框右下角）。
+          var chips = document.querySelectorAll('[data-wdx-advisor-chip]')
+          if (chips && chips.length > 0 && chips[0]) return chips[0]
+          var cards = document.querySelectorAll('[data-composer-card]')
+          for (var index = 0; index < cards.length; index += 1) {
+            var card = cards[index]
+            if (!card || typeof card.querySelector !== 'function') continue
+            var label = card.querySelector('[data-model-id]')
+            if (!label) continue
+            if (typeof label.closest === 'function') {
+              var button = label.closest('button')
+              if (button) return button
+            }
+            return label
+          }
+          return null
+        }
+
+        function place() {
+          var height = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 0
+          var width = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 0
+          var anchor = typeof backdrop.getBoundingClientRect === 'function' ? backdrop.getBoundingClientRect() : null
+          var trigger = findTrigger()
+          var chip = trigger && typeof trigger.getBoundingClientRect === 'function' ? trigger.getBoundingClientRect() : null
+
+          // 先清掉上一次的方向与尺寸，避免窗口缩放后叠加。
+          backdrop.classList.remove('wdxa-backdropBelow')
+          node.style.position = ''
+          node.style.left = ''
+          node.style.right = ''
+          node.style.top = ''
+          node.style.bottom = ''
+          node.style.width = ''
+          node.style.transform = ''
+
+          if (anchor && chip && height > 0 && width > 0 && chip.top > 0) {
+            var cardWidth = Math.min(340, Math.max(240, width - 24))
+            // 右边缘对齐芯片，但不越出输入框卡片和窗口。
+            var rightEdge = Math.min(chip.right, anchor.right - 8)
+            rightEdge = Math.max(rightEdge, anchor.left + 8 + cardWidth)
+            var aboveRoom = Math.max(0, Math.min(chip.top - 12, anchor.top - 12))
+            var belowRoom = Math.max(0, height - chip.bottom - 12)
+            var flip = aboveRoom < 240 && belowRoom > aboveRoom
+            // right/top/bottom 只在绝对定位下生效；卡片脱离 flex 行，
+            // 位置完全由下面这几个值决定。先设 position，再读 offsetParent
+            // ——绝对定位的偏量以它的 padding box 为准，不一定是 overlay 锚点。
+            node.style.position = 'absolute'
+            node.style.width = cardWidth + 'px'
+            node.style.left = 'auto'
+            node.style.maxHeight = Math.max(160, Math.min(520, flip ? belowRoom : aboveRoom)) + 'px'
+            var host = node.offsetParent || backdrop
+            var hostBox = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect() : anchor
+            node.style.right = Math.max(8, hostBox.right - rightEdge) + 'px'
+            if (flip) node.style.top = (chip.bottom + 8 - hostBox.top) + 'px'
+            else node.style.bottom = (hostBox.bottom - (chip.top - 8)) + 'px'
+            return
+          }
+
+          // 退回锚点两侧空间：锚点 0 高度，rect.bottom 即 rect.top。
+          var top = anchor ? Math.max(0, anchor.top) : 0
+          var above = Math.max(0, top - 16)
+          var below = height > 0 ? Math.max(0, height - top - 16) : 0
+          var fallbackFlip = above < 200 && below > above
+          node.style.maxHeight = Math.max(160, Math.min(520, fallbackFlip ? below : above)) + 'px'
+          backdrop.classList.toggle('wdxa-backdropBelow', fallbackFlip)
+        }
+
+        place()
+        var onResize = function () { place() }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', onResize)
+        }
+        return function () {
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('resize', onResize)
+          }
+        }
+      }, [open, payload])
+
+      useEffect(function () {
+        if (!open) return undefined
+        var alive = true
+        setLoading(true)
+        setError(null)
+        requestAdvisor({ action: 'catalog', sessionId: sessionId }).then(function (data) {
+          if (!alive) return
+          advisorCatalogCache = data
+          advisorStatusStore.set(data)
+          setPayload(data)
+          setLoading(false)
+        }).catch(function (failure) {
+          if (!alive) return
+          setLoading(false)
+          setError(advisorErrorText(failure, t))
+        })
+        return function () { alive = false }
+      }, [open, sessionId])
+
+      useEffect(function () {
+        if (!open) return undefined
+        function onKey(event) {
+          if (event.key !== 'Escape') return
+          event.stopPropagation()
+          advisorPickerStore.set(false)
+        }
+        function onPointerDown(event) {
+          // 点卡片外就关（菜单同款约定）；卡片内由选项自己的 onClick 处理。
+          // 点芯片不算「外面」：交给芯片自己切换，否则会先关后开、永远关不掉。
+          if (event.target && event.target.closest
+            && (event.target.closest('.wdxa-card') || event.target.closest('[data-wdx-advisor-chip]'))) return
+          advisorPickerStore.set(false)
+        }
+        document.addEventListener('keydown', onKey, true)
+        document.addEventListener('pointerdown', onPointerDown, true)
+        return function () {
+          document.removeEventListener('keydown', onKey, true)
+          document.removeEventListener('pointerdown', onPointerDown, true)
+        }
+      }, [open])
+
+      if (!open) return null
+
+      function choose(provider, model) {
+        if (saving) return
+        setSaving(true)
+        setError(null)
+        requestAdvisor({ action: 'set', provider: provider, model: model, sessionId: sessionId }).then(function (data) {
+          advisorCatalogCache = data
+          advisorStatusStore.set(data)
+          setPayload(data)
+          setSaving(false)
+          advisorPickerStore.set(false)
+        }).catch(function (failure) {
+          setSaving(false)
+          setError(advisorErrorText(failure, t))
+        })
+      }
+
+      var selected = payload && payload.selected ? payload.selected : null
+      var selectedProvider = selected ? selected.provider : ''
+      var selectedModel = selected ? selected.model : ''
+      // 目录已由 Host 按主模型过滤：和主模型相同 / 主模型已是 DeepSeek 的同族模型不列。
+      var groups = payload && Array.isArray(payload.groups) ? payload.groups : []
+      var excluded = payload && Number.isFinite(Number(payload.excluded)) ? Number(payload.excluded) : 0
+      var options = []
+
+      var noneSelected = selectedModel === ''
+      options.push(h('button', {
+        key: 'none',
+        type: 'button',
+        className: 'wdxa-option wdxa-optionSticky',
+        disabled: saving,
+        onClick: function () { choose('', '') },
+      }, [
+        h('span', { key: 'check', className: 'wdxa-check' }, noneSelected ? (CHECK ? h(CHECK) : '✓') : null),
+        h('span', { key: 'name', className: 'wdxa-optionName' }, tr(t, 'advisor.none', '不用顾问')),
+      ]))
+
+      for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+        var group = groups[groupIndex]
+        if (!group || !Array.isArray(group.models)) continue
+        for (var modelIndex = 0; modelIndex < group.models.length; modelIndex += 1) {
+          var entry = group.models[modelIndex]
+          if (!entry || typeof entry.id !== 'string' || entry.id === '') continue
+          var active = selectedProvider === group.id && selectedModel === entry.id
+          options.push(h('button', {
+            key: group.id + '/' + entry.id,
+            type: 'button',
+            className: 'wdxa-option',
+            disabled: saving,
+            onClick: (function (provider, model) {
+              return function () { choose(provider, model) }
+            })(group.id, entry.id),
+          }, [
+            h('span', { key: 'check', className: 'wdxa-check' }, active ? (CHECK ? h(CHECK) : '✓') : null),
+            h('span', { key: 'name', className: 'wdxa-optionName' }, entry.name || entry.id),
+            h('span', { key: 'provider', className: 'wdxa-optionProvider' }, group.name || group.id),
+          ]))
+        }
+      }
+
+      var interval = payload && Number.isFinite(Number(payload.interval)) ? Number(payload.interval) : 10
+      var footer = selectedModel === ''
+        ? tr(t, 'advisor.footerNone', '未选择顾问模型时不会审阅；选择后主模型每走 N 步审阅一次。')
+        : trf(t, 'advisor.footer', { steps: interval }, '顾问只读当前对话、不调用工具；主模型每走 ' + interval + ' 步审阅一次。')
+      if (payload && payload.selected && payload.selected.sameAsMain === true) {
+        footer = tr(t, 'advisor.footerSameAsMain', '已选的顾问和主模型是同一个模型，不会审阅；换一个别的模型。')
+      }
+      if (payload && payload.enabled === false) {
+        footer = tr(t, 'advisor.footerDisabled', '顾问模式已关闭；到插件设置里打开「顾问」后才会运行。')
+      }
+
+      var modelCount = options.length - 1
+      var listChildren = []
+      if (loading && payload === null) {
+        listChildren.push(h('div', { key: 'loading', className: 'wdxa-note' }, tr(t, 'advisor.loading', '正在读取模型目录…')))
+      } else if (modelCount === 0) {
+        listChildren.push(h('div', {
+          key: 'empty',
+          className: 'wdxa-note',
+        }, excluded > 0
+          ? tr(t, 'advisor.emptySameModel', '主模型已经是 DeepSeek，不用再选 DeepSeek 做顾问；换个别的模型再选。')
+          : tr(t, 'advisor.empty', '暂无可用模型')))
+      }
+      for (var optionIndex = 0; optionIndex < options.length; optionIndex += 1) listChildren.push(options[optionIndex])
+      var body = h('div', { key: 'list', className: 'wdxa-list' }, listChildren)
+
+      return h(React.Fragment, null,
+        h(PluginStyles, { key: 'style', scope: 'advisor' }),
+        h('div', {
+          key: 'backdrop',
+          ref: backdropRef,
+          className: 'wdxa-backdrop',
+        }, h('div', {
+          key: 'card',
+          ref: cardRef,
+          className: 'wdxa-card',
+          role: 'dialog',
+        'aria-label': tr(t, 'advisor.title', '选择顾问'),
+      }, [
+        h('div', { key: 'head', className: 'wdxa-head' }, [
+          h('span', { key: 'title', className: 'wdxa-title' }, tr(t, 'advisor.title', '选择顾问')),
+          h('span', { key: 'hint', className: 'wdxa-hint' }, tr(t, 'advisor.hint', '建议选更强的模型')),
+        ]),
+        error !== null ? h('div', { key: 'error', className: 'wdxa-error' }, error) : null,
+        body,
+        h('div', { key: 'foot', className: 'wdxa-foot' }, footer),
+      ])))
+    }
+
     // ---------------------------------------------------------------- apply
 
     var name = 'wdx-relief'
     var inject = ['slots', 'configForms', 'locale', 'sidebarRight', 'sidebarRightTabs', 'modelDirectories', 'sessions']
 
     function apply(ctx) {
-      pluginReload = function () { return reloadRuntimePlugin(ctx) }
-
       ctx.effect(function () {
         return ctx.locale.register(NS, { zh: zh, en: en })
       }, 'wdx-relief: dictionaries')
@@ -5149,7 +5998,7 @@ window.__ModuleLoader__.load({
       /**
        * 从输入框上方那一行跳到「会话回顾」。
        * 带上轮次：面板会展开这一轮、强制重读一次，并对齐行上正在显示的摘要，
-       * 所以筛选用「全部」而不是只筛进度。
+       * 并把筛选切回默认（摘要 + 进度），行上的摘要才不会被筛掉。
        */
       function openProgressTab(turn) {
         var target = typeof turn === 'number' && turn > 0 ? Math.floor(turn) : 0
@@ -5213,7 +6062,7 @@ window.__ModuleLoader__.load({
             } catch (error) {
               // 配置未就绪时按默认 Tab 处理。
             }
-            var defaultTab = value.defaultTab === 'btw' ? 'btw' : 'recaps'
+            var defaultTab = value.defaultTab === 'btw' ? 'btw' : (value.defaultTab === 'trace' ? 'trace' : 'recaps')
             var runningSource = null
             try {
               var binding = ctx.sessions && typeof ctx.sessions.binding === 'function' ? ctx.sessions.binding(sessionId) : null
@@ -5265,6 +6114,42 @@ window.__ModuleLoader__.load({
             return { sessionId: sessionId, hooks: { settings: formSource } }
           },
         }, PredictionOverlay)
+      })
+
+      ctx.slots.inject('conversation.input.overlay', function () {
+        return ctx.slots.register({
+          name: 'conversation.input.overlay',
+          id: 'wdx-advisor-picker',
+          order: 60,
+          locale: NS,
+          inject: function (sessionId) {
+            return { sessionId: sessionId }
+          },
+        }, AdvisorPicker)
+      })
+
+      // composer 工具行里的顾问状态芯片：模型选择器左边常驻，不打开菜单也看得到状态。
+      ctx.slots.inject('conversation.input.right', function () {
+        return ctx.slots.register({
+          name: 'conversation.input.right',
+          id: 'wdx-advisor-chip',
+          order: 40,
+          locale: NS,
+        }, AdvisorStatusChip)
+      })
+
+      // 顾问状态常驻组件：目录预热进全局 store，并挂上顾问这一组的样式
+      // （状态芯片和选择浮层都靠它，不能只依赖浮层打开时的那份）。
+      ctx.slots.inject('conversation.input.overlay', function () {
+        return ctx.slots.register({
+          name: 'conversation.input.overlay',
+          id: 'wdx-advisor-status',
+          order: 55,
+          locale: NS,
+          inject: function (sessionId) {
+            return { sessionId: sessionId }
+          },
+        }, AdvisorStyleHost)
       })
 
       // 一行固定放在输入框上方（input.dock）。
@@ -5356,12 +6241,17 @@ window.__ModuleLoader__.load({
     exports.turnStatusInfo = turnStatusInfo
     exports.buildTurnSegments = buildTurnSegments
     exports.StatusChip = StatusChip
+    exports.advisorChipView = advisorChipView
+    exports.openAdvisorPicker = openAdvisorPicker
+    exports.toggleAdvisorPicker = toggleAdvisorPicker
     exports.activityText = activityText
     exports.describeToolCall = describeToolCall
     exports.ReliefPanel = ReliefPanel
     exports.ReliefIcon = ReliefIcon
     exports.BtwSection = BtwSection
+    exports.TraceSection = TraceSection
     exports.RecapHistorySection = RecapHistorySection
+    exports.formatRecapTime = formatRecapTime
     exports.RELIEF_TAB = RELIEF_TAB
     exports.BundleSettingsPage = BundleSettingsPage
     exports.formatRecap = formatRecap
