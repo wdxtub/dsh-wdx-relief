@@ -1,6 +1,6 @@
 {
   "name": "dsh-wdx-relief",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "Take the friction out of daily DSH work: predicted next messages, a live turn line above the composer, per-turn recaps/progress with follow-up markers, a read-only advisor model that reviews the main model every N steps, and sidebar side questions that stay out of the model context.",
   "type": "module",
   "main": "index.js",
@@ -40,8 +40,7 @@
         "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-sidebar-right",
-        "@deepseek-ai/dsh-client-ui-model-selection",
-        "@deepseek-ai/dsh-client-ui-workspace"
+        "@deepseek-ai/dsh-client-ui-model-selection"
       ]
     }
   },

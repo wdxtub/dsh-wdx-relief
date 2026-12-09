@@ -72,7 +72,7 @@ test('README feature count matches the DETAIL feature spec', () => {
 })
 
 test('DETAIL feature headings are stable (doc drift guard)', () => {
-  // Snapshot of the eight shipped features; a rename must update this list
+  // Snapshot of the nine shipped features; a rename must update this list
   // deliberately instead of silently splitting the docs.
   const expectedEn = [
     'Next-message prediction',
@@ -81,6 +81,7 @@ test('DETAIL feature headings are stable (doc drift guard)', () => {
     'Reply style',
     'Action-first',
     'ELI5 mode',
+    'Potato Sister mode',
     'Tool-call leak guard',
     'Advisor mode',
   ]

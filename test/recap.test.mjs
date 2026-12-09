@@ -46,6 +46,7 @@ function message(role, text, sourceKind) {
 function config(values = {}) {
   const fields = {
     recap: values.recap,
+    recapProgress: values.recapProgress,
     recapMinTurns: values.minTurns,
     recapCooldownTurns: values.cooldownTurns,
     recapSimilarityThreshold: values.similarityThreshold,
@@ -89,6 +90,38 @@ test('recap reports a user turn that has not been answered', () => {
   assert.equal(recap.kind, 'waiting')
   assert.equal(recap.user, '那再跑一次集成测试')
   assert.equal(recap.assistant, null)
+})
+
+test('a long turn keeps the user request even after many assistant steps', () => {
+  const messages = [
+    message('user', '帮我把失败的测试修一下'),
+    ...Array.from({ length: 10 }, (_, index) => message('assistant', `第 ${index + 1} 步：跑了测试并看了日志。`)),
+  ]
+  const recap = buildRecap(messages)
+  assert.equal(recap.kind, 'answered')
+  assert.equal(recap.user, '帮我把失败的测试修一下')
+  assert.ok(recap.assistant.includes('第 10 步'))
+})
+
+test('a scheduled turn counts as the user request and keeps its question', () => {
+  const recap = buildRecap([
+    message('user', '继续推进今天的发布检查', 'schedule'),
+    message('assistant', '检查完成，发现两项待确认。要继续吗？'),
+  ])
+  assert.equal(recap.kind, 'question')
+  assert.equal(recap.user, '继续推进今天的发布检查')
+  assert.equal(recap.question, '要继续吗？')
+  assert.equal(countUserTurns([
+    message('user', '继续推进今天的发布检查', 'schedule'),
+    message('assistant', '好'),
+  ]), 1)
+})
+
+test('assistant-only history still reports its final question', () => {
+  const recap = buildRecap([message('assistant', '只剩一条助手消息。要继续吗？')])
+  assert.equal(recap.kind, 'assistant')
+  assert.equal(recap.user, null)
+  assert.equal(recap.question, '要继续吗？')
 })
 
 test('recap handles assistant-only history and empty history', () => {
@@ -178,6 +211,68 @@ test('recap service caches by turn content and respects the toggle', async () =>
     sessions,
   })
   assert.deepEqual(await disabled.recap('s1'), { recap: null, disabled: true })
+})
+
+test('a client request reuses the Host turn/end snapshot instead of deriving the next turn', async () => {
+  let deriveCalls = 0
+  let prompts = 0
+  const service = createRecapService({
+    config: config({ minTurns: 1, cooldownTurns: 1 }),
+    sessions: {
+      get: () => ({
+        seq: 9,
+        deriveMessages: () => {
+          deriveCalls += 1
+          return [message('user', '第二轮'), message('assistant', '二')]
+        },
+      }),
+    },
+    llm: { stream: () => { prompts += 1; return fakeStream('第一轮的摘要') } },
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
+  })
+  const captured = { turn: 1, recap: { kind: 'answered', user: '第一轮', assistant: '一', question: null }, turnSource: 'event' }
+  await service.recapCaptured('s1', captured)
+  const client = await service.recap('s1', undefined, 1)
+  assert.equal(client.turn, 1)
+  assert.equal(client.recap.user, '第一轮')
+  assert.equal(client.cached, true)
+  assert.equal(deriveCalls, 0, 'the client request must not derive the next turn')
+  assert.equal(prompts, 1)
+})
+
+test('a restarted service reuses the stored summary instead of generating a new one', async () => {
+  let calls = 0
+  const stored = { kind: 'answered', turn: 1, user: '问', assistant: '答', summary: '历史里的摘要', turnSource: 'event' }
+  const history = { list: () => [stored], append: () => { throw new Error('should not append') } }
+  const service = createRecapService({
+    config: config({ minTurns: 1, cooldownTurns: 1 }),
+    sessions: { get: () => ({ seq: 2, deriveMessages: () => [message('user', '问'), message('assistant', '答')] }) },
+    llm: { stream: () => { calls += 1; return fakeStream('重新生成的摘要') } },
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
+    history,
+  })
+  const result = await service.recap('s1', undefined, 1)
+  assert.equal(result.recap.summary, '历史里的摘要')
+  assert.equal(result.cached, true)
+  assert.equal(calls, 0)
+})
+
+test('similarity reuse keeps the reused text but takes the current turn fields', async () => {
+  let messages = [message('user', '修测试'), message('assistant', '已修好。')]
+  const service = createRecapService({
+    config: config({ minTurns: 1, cooldownTurns: 1, similarityThreshold: 0.9 }),
+    sessions: { get: () => ({ seq: 1, deriveMessages: () => messages }) },
+    llm: { stream: () => fakeStream('修测试，已修好') },
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
+  })
+  const first = await service.recap('s1', undefined, 1)
+  assert.equal(first.recap.user, '修测试')
+  messages = [message('user', '又挂了'), message('assistant', '已修好。')]
+  const second = await service.recap('s1', undefined, 2)
+  assert.equal(second.kept, true)
+  assert.equal(second.recap.summary, first.recap.summary)
+  assert.equal(second.recap.user, '又挂了')
+  assert.equal(second.recap.turn, 2)
 })
 
 test('recapCaptured summarizes the captured turn even after the session moved on', async () => {
@@ -583,16 +678,28 @@ test('summarizeProgress builds the interval prompt and uses the model text', asy
   assert.match(calls[0].messages[0].content[0].text, /本轮目标：把迁移脚本改成按时间窗刷新/)
 })
 
-test('summarizeProgress respects the recap toggle and missing sessions', async () => {
+test('summarizeProgress follows the progress switch, not the summary switch', async () => {
   let calls = 0
   const disabled = createRecapService({
-    config: config({ recap: false }),
+    config: config({ recapProgress: false }),
     sessions: { get: () => ({ seq: 1, deriveMessages: () => [] }) },
     llm: () => ({ stream: () => { calls += 1; return fakeStream('x') } }),
     modelForSession: () => ({ provider: 'p', model: 'm' }),
   })
   assert.equal(await disabled.summarizeProgress('s1', { turn: 1, bucket: 1, windowMs: 600000, digest: { reasoning: 'x' } }), null)
   assert.equal(calls, 0)
+
+  // 关掉「输入框上方语义摘要」但保留「实时进度」：进度仍然可以用模型改写。
+  const summaryOff = createRecapService({
+    config: config({ recap: false }),
+    sessions: { get: () => ({ seq: 1, deriveMessages: () => [message('user', '继续'), message('assistant', '好')] }) },
+    llm: () => ({ stream: () => { calls += 1; return fakeStream('这十分钟在核对输出。') } }),
+    modelForSession: () => ({ provider: 'p', model: 'm' }),
+  })
+  const progress = await summaryOff.summarizeProgress('s1', { turn: 1, bucket: 1, windowMs: 600000, digest: { reasoning: '核对输出', actions: ['read'] } })
+  assert.equal(calls, 1)
+  assert.equal(progress.summary, '这十分钟在核对输出。')
+  calls = 0
 
   const missing = createRecapService({
     config: config(),

@@ -54,11 +54,12 @@ test('stall interval clamps like the client and reads volatile refs', () => {
   assert.equal(stallMsOf({ recapStallSeconds: { get: () => { throw new Error('boom') } } }), 600000)
 })
 
-test('the fallback watches progress only when the switches are on', () => {
+test('the fallback watches progress only when the progress switch is on', () => {
   assert.equal(progressWatchEnabled(undefined), true)
   assert.equal(progressWatchEnabled({ recapProgress: false }), false)
-  assert.equal(progressWatchEnabled({ recap: false }), false)
-  assert.equal(progressWatchEnabled({ enabled: false }), false)
+  // 下一句预测和语义摘要各自独立：关掉它们不该让页面不在前台时的进度兜底一起消失。
+  assert.equal(progressWatchEnabled({ recap: false }), true)
+  assert.equal(progressWatchEnabled({ enabled: false }), true)
   assert.equal(progressWatchEnabled({ recapProgress: { get: () => false } }), false)
 })
 
@@ -105,6 +106,51 @@ test('turn end stops the watch and subagent sessions are ignored', () => {
   assert.equal(watch.sweep(T0 + SPAN + WATCH_GRACE_MS + 1000), 0)
   assert.deepEqual(history.entries, [])
 })
+
+test('a turn ending after a full interval still gets its progress entry', () => {
+  const history = { entries: [], list() { return this.entries }, append(entry) { this.entries.push(entry); return true } }
+  const watch = createProgressWatch({ history, config: {} })
+  const session = { id: 'session-end', seq: 1, header: {} }
+  watch.observe(session, turnStart(2, T0))
+  watch.observe(session, toolCall('bash', T0 + 1000))
+
+  // 10–12 分钟就结束的轮次：以前状态一删，这一档要等「档尾 + 让出期」的补记就永远丢了。
+  watch.observe(session, { type: 'turn/end', time: T0 + 11 * 60000, data: { turn: 2, reason: { kind: 'completed' } } })
+  assert.equal(history.entries.length, 1)
+  assert.equal(history.entries[0].bucket, 1)
+  assert.equal(history.entries[0].windowFromMs, T0)
+  assert.equal(history.entries[0].windowToMs, T0 + SPAN)
+  assert.equal(history.entries[0].host, true)
+  // 回填条目的时间落在档尾，不是 turn/end；面板时间轴才对得上。
+  assert.equal(history.entries[0].at, T0 + SPAN)
+  // 状态已经删掉，之后的 sweep 不会再补。
+  assert.equal(watch.sweep(T0 + 15 * 60000), 0)
+  assert.equal(history.entries.length, 1)
+})
+
+test('turn-end flush fills every full interval and skips entries the client already wrote', () => {
+  const history = { entries: [], list() { return this.entries }, append(entry) { this.entries.push(entry); return true } }
+  const watch = createProgressWatch({ history, config: {} })
+  const session = { id: 'session-long', seq: 1, header: {} }
+  watch.observe(session, turnStart(2, T0))
+  // 客户端已经写过第一档（anchor/时间窗完全一致）：轮次结束补记不能再写一条。
+  history.entries.push({
+    kind: 'progress', turn: 2, bucket: 1, anchor: T0,
+    windowFromMs: T0, windowToMs: T0 + SPAN, windowMs: SPAN,
+    summary: '客户端写的第一档', at: T0 + SPAN,
+  })
+  watch.observe(session, toolCall('bash', T0 + 1000))
+  watch.observe(session, reasoningEvent('第二档还在核对输出。', T0 + 12 * 60000))
+  watch.observe(session, toolCall('read', T0 + 13 * 60000, 'c2'))
+  watch.observe(session, { type: 'turn/end', time: T0 + 25 * 60000, data: { turn: 2, reason: { kind: 'completed' } } })
+  // 第二档由 Host 补上，第一档保持客户端那条。
+  assert.equal(history.entries.length, 2)
+  assert.equal(history.entries[1].bucket, 2)
+  assert.equal(history.entries[1].windowFromMs, T0 + SPAN)
+  assert.equal(history.entries[1].at, T0 + 2 * SPAN)
+  assert.equal(history.entries[1].summary, '还在读文件')
+})
+
 
 test('events before turn/start never create a watch state', () => {
   const history = { entries: [], list() { return this.entries }, append(entry) { this.entries.push(entry); return true } }
@@ -225,4 +271,35 @@ test('sweep writes one local entry per window and never duplicates the client', 
   off.observe({ ...session, seq: 2 }, toolCall('bash', T0 + 60000))
   assert.equal(off.sweep(T0 + SPAN + WATCH_GRACE_MS + 1000), 0)
   assert.deepEqual(offHistory.entries, [])
+})
+
+test('host fallback progress follows the last UI language', () => {
+  function fakeHistory() {
+    return {
+      entries: [],
+      list() { return this.entries },
+      append(entry) { this.entries.push(entry); return true },
+    }
+  }
+  const history = fakeHistory()
+  const watch = createProgressWatch({ history, config: { recapStallSeconds: 600 }, langForSession: (id) => (id === 'session-en' ? 'en' : 'zh') })
+  const session = { id: 'session-en', seq: 1, header: {} }
+  watch.observe(session, turnStart(2, T0))
+  watch.observe({ ...session, seq: 2 }, toolCall('bash', T0 + 60000))
+  assert.equal(watch.sweep(T0 + SPAN + WATCH_GRACE_MS + 1000), 1)
+  assert.equal(history.entries[0].summary, 'Still working: running commands')
+})
+
+test('a client progress with a shifted anchor still blocks a host duplicate', () => {
+  const history = {
+    entries: [{ kind: 'progress', sessionId: 'session-shift', turn: 2, bucket: 1, anchor: T0 + 10000, windowFromMs: T0 + 10000, windowToMs: T0 + 610000, at: T0 + 610000 }],
+    list() { return this.entries },
+    append(entry) { this.entries.push(entry); return true },
+  }
+  const watch = createProgressWatch({ history, config: { recapStallSeconds: 600 } })
+  const session = { id: 'session-shift', seq: 1, header: {} }
+  watch.observe(session, turnStart(2, T0))
+  watch.observe({ ...session, seq: 2 }, toolCall('bash', T0 + 30000))
+  assert.equal(watch.sweep(T0 + SPAN + WATCH_GRACE_MS + 1000), 0)
+  assert.equal(history.entries.length, 1)
 })

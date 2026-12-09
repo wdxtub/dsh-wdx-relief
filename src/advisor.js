@@ -11,6 +11,7 @@
  */
 
 import { messageText } from './prediction.js'
+import { markAdvisorCall } from './llmStats.js'
 
 /** 顾问介入方式；目前只有「定期审阅」。 */
 export const ADVISOR_MODES = ['periodic']
@@ -402,7 +403,9 @@ export function createAdvisorReviewer({ llm, log = () => {}, now = () => Date.no
     let finished = false
     const startedAt = now()
     try {
-      const stream = service.stream({
+      // Mark the exact options object for the stats listener; the request itself
+      // keeps its normal shape (no sessionId/purpose added to provider payloads).
+      const options = markAdvisorCall({
         provider,
         model,
         system: ADVISOR_SYSTEM,
@@ -410,7 +413,12 @@ export function createAdvisorReviewer({ llm, log = () => {}, now = () => Date.no
         maxTokens: MAX_OUTPUT_TOKENS,
         temperature: 0.2,
         signal: controller.signal,
+      }, {
+        sessionId: session && typeof session.id === 'string' ? session.id : '',
+        turn,
+        step,
       })
+      const stream = service.stream(options)
       for await (const chunk of stream) {
         if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
         if (chunk && chunk.type === 'finish') {

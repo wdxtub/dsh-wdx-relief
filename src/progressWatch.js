@@ -61,6 +61,20 @@ const VERB_LABELS = {
   other: '调用工具',
 }
 
+const VERB_LABELS_EN = {
+  read: 'reading files',
+  write: 'editing files',
+  command: 'running commands',
+  search: 'searching code',
+  web: 'reading the web',
+  todo: 'updating the todo list',
+  delegate: 'delegating subtasks',
+  present: 'preparing deliverables',
+  ask: 'waiting for your answer',
+  skill: 'loading a skill',
+  other: 'calling tools',
+}
+
 /** cordis 的 Config 字段可能是 volatile ref（`.get()`），静态值和 ref 都要能读。 */
 function configValue(config, key, fallback) {
   const ref = config && typeof config === 'object' ? config[key] : undefined
@@ -84,9 +98,9 @@ export function stallMsOf(config) {
 
 export function progressWatchEnabled(config) {
   if (!config || typeof config !== 'object') return true
-  return configValue(config, 'enabled', true) !== false
-    && configValue(config, 'recap', true) !== false
-    && configValue(config, 'recapProgress', true) !== false
+  // 只跟「实时进度」这个开关走。`enabled` 是下一句预测，`recap` 是输入框上方
+  // 的语义摘要；关掉它们不该让页面不在前台时的进度兜底一起消失。
+  return configValue(config, 'recapProgress', true) !== false
 }
 
 function readReasoning(message) {
@@ -146,8 +160,9 @@ export function digestOfSamples(samples, from, to) {
  */
 export function hostProgressSummaryOf(digest, lang = 'zh') {
   const english = lang === 'en'
+  const table = english ? VERB_LABELS_EN : VERB_LABELS
   const labels = (digest && Array.isArray(digest.actions) ? digest.actions : [])
-    .map((verb) => VERB_LABELS[verb] || VERB_LABELS.other)
+    .map((verb) => table[verb] || table.other)
     .slice(0, 3)
   if (labels.length > 0) {
     return english ? `Still working: ${labels.join(', ')}` : `还在${labels.join('、')}`
@@ -254,30 +269,146 @@ function replyState(state, time) {
 /**
  * 这一档该不该由 Host 补一条；该补时返回时间窗，不该补返回 null。
  * 规则和客户端一致：有事件、这一档还没记过、已经过了让出期。
+ * @param {object|null} state
+ * @param {number|undefined} bucket - 指定档位；省略时用当前档
+ * @param {number} nowMs
+ * @param {number} stallMs
+ * @param {{graceMs?: number}} [options] - 轮次结束时 graceMs=0，允许补记刚走完的档
  */
-export function watchEntryOf(state, bucket, nowMs, stallMs) {
+export function watchEntryOf(state, bucket, nowMs, stallMs, options = {}) {
   if (state === null || typeof state !== 'object' || state.ended === true) return null
   if (state.awaiting === true) return null
   const span = Math.max(MIN_STALL_MS, Number(stallMs) || DEFAULT_STALL_MS)
   const anchor = Number(state.anchor) || 0
   const turn = Number(state.turn) || 0
   if (anchor <= 0 || turn < 1) return null
-  const quiet = Math.max(0, (typeof nowMs === 'number' ? nowMs : Date.now()) - anchor)
+  const now = typeof nowMs === 'number' ? nowMs : Date.now()
+  const quiet = Math.max(0, now - anchor)
   const current = bucket === undefined ? Math.floor(quiet / span) : bucket
   if (current < 1) return null
   const from = anchor + (current - 1) * span
   const to = anchor + current * span
-  if (nowMs < to + WATCH_GRACE_MS) return null
+  const graceMs = Number.isFinite(options.graceMs) ? Math.max(0, options.graceMs) : WATCH_GRACE_MS
+  if (now < to + graceMs) return null
   const digest = digestOfSamples(state.samples, from, to)
   if (digest.events === 0) return null
   return { bucket: current, from, to, digest }
 }
 
-export function createProgressWatch({ history, config, log = () => {}, trace = () => {} }) {
+export function createProgressWatch({ history, config, log = () => {}, trace = () => {}, langForSession = () => 'zh' }) {
   /** sessionId -> 观察状态 */
   const states = new Map()
+  /** 「这一档已经有记录」的 trace 每档只留一条；否则 30 秒扫一次会把日志刷满。 */
+  const skipTraced = new Map()
+  const MAX_SKIP_TRACES = 500
 
   const enabled = () => progressWatchEnabled(config)
+
+  function traceSkipOnce(sessionId, state, entry) {
+    const key = `${sessionId}\u0000${state.turn}\u0000${entry.bucket}`
+    if (skipTraced.has(key)) return
+    skipTraced.set(key, true)
+    if (skipTraced.size > MAX_SKIP_TRACES) {
+      const oldest = skipTraced.keys().next().value
+      if (oldest !== undefined) skipTraced.delete(oldest)
+    }
+    trace({
+      kind: 'progress',
+      event: 'skip',
+      sessionId,
+      turn: state.turn,
+      step: Number(state.steps) || 0,
+      text: `Host 兜底：第 ${state.turn} 轮第 ${entry.bucket} 档已有记录，跳过`,
+      detail: (entry.digest.actions || []).map((verb) => VERB_LABELS[verb] || VERB_LABELS.other).join('；'),
+    })
+  }
+
+  /** 已有同一条：同一轮、同一档、时间窗起点相差不到一分钟。 */
+  function existingOf(sessionId, state, entry) {
+    // 同一轮同一档就算已有记录，不再要求 anchor/窗口起点一致：页面刷新后
+    // turn/start 可能滚出事件窗口，anchor 会偏移一截，但仍然是一条重复进度。
+    return history.list(sessionId).some((item) => item.kind === 'progress'
+      && item.turn === state.turn
+      && item.bucket === entry.bucket
+      && (item.jobId || '') === '')
+  }
+
+  function writeEntry(sessionId, state, entry, at, source) {
+    if (existingOf(sessionId, state, entry)) {
+      traceSkipOnce(sessionId, state, entry)
+      return 0
+    }
+    const span = stallMsOf(config)
+    let lang = 'zh'
+    try { lang = langForSession(sessionId) === 'en' ? 'en' : 'zh' } catch { /* default zh */ }
+    const summary = hostProgressSummaryOf(entry.digest, lang)
+    const actions = (entry.digest.actions || []).map((verb) => VERB_LABELS[verb] || VERB_LABELS.other).join('；')
+    const written = history.append({
+      sessionId,
+      seq: state.seq,
+      kind: 'progress',
+      turn: state.turn,
+      bucket: entry.bucket,
+      anchor: state.anchor,
+      status: 'stalled',
+      summary,
+      activity: actions,
+      elapsedMs: Math.max(0, at - state.startedAt),
+      silenceMs: Math.max(0, at - state.anchor),
+      steps: Number(state.steps) || 0,
+      windowMs: span,
+      windowFromMs: entry.from,
+      windowToMs: entry.to,
+      turnStartedAt: state.startedAt,
+      generated: false,
+      host: true,
+      at,
+    })
+    if (written) {
+      trace({
+        kind: 'progress',
+        event: 'done',
+        sessionId,
+        turn: state.turn,
+        step: Number(state.steps) || 0,
+        text: summary,
+        detail: `Host 兜底（${source}）· 第 ${entry.bucket} 档 · ${actions}`,
+      })
+      return 1
+    }
+    trace({
+      kind: 'progress',
+      event: 'error',
+      sessionId,
+      turn: state.turn,
+      step: Number(state.steps) || 0,
+      text: 'Host 兜底写入失败（历史里已有同一条？）',
+    })
+    return 0
+  }
+
+  /**
+   * 轮次结束时收尾：页面前台时客户端会在边界写；页面不在前台时，刚跨过的
+   * 整档原本要等「档尾 + 让出期」才由 sweep 补，但 turn 一结束状态就删了，
+   * 10–12 分钟的一轮会一条都没有。这里忽略让出期，把已经走完的档补齐。
+   */
+  function flushTurnEnd(session, state, at) {
+    if (!history || typeof history.append !== 'function' || typeof history.list !== 'function') return 0
+    const stallMs = stallMsOf(config)
+    const anchor = Number(state.anchor) || 0
+    if (anchor <= 0 || !(at > anchor)) return 0
+    // 一轮最长按 24 档收口（4 小时）；再长的窗口用户也不需要一次补几十条。
+    const fullBuckets = Math.min(24, Math.floor((at - anchor) / stallMs))
+    let written = 0
+    for (let bucket = 1; bucket <= fullBuckets; bucket += 1) {
+      const entry = watchEntryOf(state, bucket, at, stallMs, { graceMs: 0 })
+      if (entry === null) continue
+      // 回填的条目时间落在档尾，而不是 turn/end：否则面板里同一轮的几条进度
+      // 会全部显示成结束那一分钟，看不出它们分别覆盖哪段时间窗。
+      written += writeEntry(session.id, state, entry, Math.min(at, entry.to), '轮次结束补记')
+    }
+    return written
+  }
 
   function observe(session, event) {
     try {
@@ -292,6 +423,8 @@ export function createProgressWatch({ history, config, log = () => {}, trace = (
       // 没有可靠的「这一轮从哪开始」，写进去的档位边界全会偏。
       if (next === null || next === undefined || typeof next !== 'object') return
       if (next.ended === true) {
+        const endedAt = Number(event && event.time) > 0 ? Number(event.time) : Date.now()
+        flushTurnEnd(session, { ...next, ended: false }, endedAt)
         states.delete(session.id)
         return
       }
@@ -309,13 +442,16 @@ export function createProgressWatch({ history, config, log = () => {}, trace = (
           text: `Host 侧开始观察第 ${next.turn} 轮（页面不在前台也能补记录）`,
         })
       }
+      // 重新插入以刷新 Map 顺序；否则 32 个会话上限淘汰的是「最早开始」的，
+      // 可能正好是还在活跃、但开始得早的那条。
+      if (states.has(session.id)) states.delete(session.id)
       states.set(session.id, next)
     } catch (error) {
       log('[wdx-relief] progress watch observe failed', error)
     }
   }
 
-  /** 每 `WATCH_TICK_MS` 跑一次：给所有还在跑、且客户端没写上的档位补一条本地进度。 */
+  /** 每 `WATCH_TICK_MS` 跑一次：给所有还在跑、且客户端没写上的当前档补一条本地进度。 */
   function sweep(nowMs) {
     if (!enabled() || !history || typeof history.append !== 'function') return 0
     let written = 0
@@ -325,68 +461,8 @@ export function createProgressWatch({ history, config, log = () => {}, trace = (
       try {
         const entry = watchEntryOf(state, undefined, now, stallMs)
         if (entry === null) continue
-        // 去重比路由更宽一点：同一轮、同一档、时间窗起点相差不到一分钟就算同一条。
-        // 客户端算 anchor 用的是事件到达时刻，Host 用的是事件自带的时间，两边可能差几十毫秒。
-        const existing = history.list(sessionId).some((item) => item.kind === 'progress'
-          && item.turn === state.turn
-          && item.bucket === entry.bucket
-          && (Math.abs((item.windowFromMs || 0) - entry.from) <= 60000
-            || Math.abs((item.anchor || 0) - state.anchor) <= 60000))
-        if (existing) {
-          trace({
-            kind: 'progress',
-            event: 'skip',
-            sessionId,
-            turn: state.turn,
-            step: Number(state.steps) || 0,
-            text: `Host 兜底：第 ${state.turn} 轮第 ${entry.bucket} 档已有记录，跳过`,
-            detail: `${(entry.digest.actions || []).map((verb) => VERB_LABELS[verb] || VERB_LABELS.other).join('；')}`,
-          })
-          continue
-        }
-        const summary = hostProgressSummaryOf(entry.digest, 'zh')
-        const writtenOk = history.append({
-          sessionId,
-          seq: state.seq,
-          kind: 'progress',
-          turn: state.turn,
-          bucket: entry.bucket,
-          anchor: state.anchor,
-          status: 'stalled',
-          summary,
-          activity: (entry.digest.actions || []).map((verb) => VERB_LABELS[verb] || VERB_LABELS.other).join('；'),
-          elapsedMs: Math.max(0, now - state.startedAt),
-          silenceMs: entry.bucket * stallMs,
-          steps: Number(state.steps) || 0,
-          windowMs: stallMs,
-          windowFromMs: entry.from,
-          windowToMs: entry.to,
-          turnStartedAt: state.startedAt,
-          generated: false,
-          host: true,
-          at: now,
-        })
-        if (writtenOk) {
-          written += 1
-          trace({
-            kind: 'progress',
-            event: 'done',
-            sessionId,
-            turn: state.turn,
-            step: Number(state.steps) || 0,
-            text: summary,
-            detail: `Host 兜底（页面不在前台）· 第 ${entry.bucket} 档 · ${(entry.digest.actions || []).map((verb) => VERB_LABELS[verb] || VERB_LABELS.other).join('；')}`,
-          })
-        } else {
-          trace({
-            kind: 'progress',
-            event: 'error',
-            sessionId,
-            turn: state.turn,
-            step: Number(state.steps) || 0,
-            text: 'Host 兜底写入失败（历史里已有同一条？）',
-          })
-        }
+        // 时间也落在档尾：这是补记，不是「现在才发生」；面板时间轴才对得上。
+        written += writeEntry(sessionId, state, entry, entry.to, '页面不在前台')
       } catch (error) {
         log('[wdx-relief] progress watch sweep failed', error)
       }

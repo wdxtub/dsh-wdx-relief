@@ -63,6 +63,7 @@ function loadClient(options = {}) {
   }
   const primitives = {
     Switch: function Switch() {},
+    Menu: function Menu() {},
     SettingsForm: function SettingsForm() {},
     SettingsFormModel,
     IconChevronDownOutlineRegular: function Chevron() {},
@@ -87,6 +88,8 @@ function loadClient(options = {}) {
     effect: (fn) => fn(),
     sidebarRight: { openTab() {} },
     sidebarRightTabs: { register: () => () => {} },
+    // 宿主会话服务：设置页优先用它定位「当前会话」。
+    get: (name) => (name === 'uiSession' && options.uiSession !== undefined ? options.uiSession : undefined),
     slots: {
       inject: (slot, register) => register(),
       register: (options, component) => { registrations.push({ options, component }); return () => {} },
@@ -102,6 +105,17 @@ function loadClient(options = {}) {
     setAdvisor(next) { advisorEnabled = next },
   }
 }
+
+test('advisor chip reads the composer compact signal instead of a guessed breakpoint', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  // DSH 在窄模式下给输入框行挂 data-model-compact，并设置两个 CSS 变量；
+  // 芯片直接复用这两个信号，主模型一收顾问也收。
+  assert.match(code, /data-model-compact/)
+  assert.match(code, /--dsh-composer-model-text-display/)
+  assert.match(code, /--dsh-composer-model-icon-display/)
+  assert.match(code, /wdxa-chipCompactInner/)
+  assert.match(code, /\[data-model-compact\] \.wdxa-chip\{width:28px/)
+})
 
 test('advisor selection lives on the composer chip, not in the model menu', () => {
   const { registrations } = loadClient()
@@ -244,36 +258,53 @@ test('advisor picker hangs off the advisor chip, not the top of the screen', () 
   assert.equal(below.style.maxHeight, '520px', '下方 636 被 520 上限截住')
 })
 
+function settingsSnapshot(overrides = {}) {
+  return {
+    writable: true,
+    saving: false,
+    enabled: { text: 'true', overridden: false },
+    recap: { text: 'true', overridden: false },
+    recapProgress: { text: 'true', overridden: false },
+    recapStallSeconds: { text: '600', overridden: false },
+    pendingTurns: { text: '3', overridden: false },
+    recapActivity: { text: 'false', overridden: false },
+    recapJobs: { text: 'true', overridden: false },
+    advisor: { text: 'true', overridden: false },
+    advisorMode: { text: 'periodic', overridden: false },
+    advisorInterval: { text: '10', overridden: false },
+    defaultTab: { text: 'recaps', overridden: false },
+    verbosity: { text: 'low', overridden: false },
+    actionable: { text: 'true', overridden: false },
+    eli5: { text: 'true', overridden: false },
+    style: { text: 'default', overridden: false },
+    customInstructions: { text: '', overridden: false },
+    toolRepair: { text: 'true', overridden: false },
+    toolRepairJson: { text: 'true', overridden: false },
+    toolRepairLang: { text: 'zh', overridden: false },
+    toolRepairMaxCorrections: { text: '2', overridden: false },
+    toolRepairDebugLog: { text: 'false', overridden: false },
+    ...overrides,
+  }
+}
+
+function walkElements(tree, visit) {
+  ;(function walk(node) {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) {
+      node.forEach(walk)
+      return
+    }
+    visit(node)
+    for (const child of node.children || []) walk(child)
+  })(tree)
+}
+
 test('settings page exposes the advisor switch, mode and interval with a step suffix', () => {
   const { client } = loadClient()
   const tree = client.BundleSettingsPage({
     view: 'full',
     t: (key) => key,
-    useSettings: (select) => select({
-      writable: true,
-      saving: false,
-      enabled: { text: 'true', overridden: false },
-      recap: { text: 'true', overridden: false },
-      recapProgress: { text: 'true', overridden: false },
-      recapStallSeconds: { text: '600', overridden: false },
-      pendingTurns: { text: '3', overridden: false },
-      recapActivity: { text: 'false', overridden: false },
-      recapJobs: { text: 'true', overridden: false },
-      advisor: { text: 'true', overridden: false },
-      advisorMode: { text: 'periodic', overridden: false },
-      advisorInterval: { text: '10', overridden: false },
-      defaultTab: { text: 'recaps', overridden: false },
-      verbosity: { text: 'low', overridden: false },
-      actionable: { text: 'true', overridden: false },
-      eli5: { text: 'true', overridden: false },
-      style: { text: 'default', overridden: false },
-      customInstructions: { text: '', overridden: false },
-      toolRepair: { text: 'true', overridden: false },
-      toolRepairJson: { text: 'true', overridden: false },
-      toolRepairLang: { text: 'zh', overridden: false },
-      toolRepairMaxCorrections: { text: '2', overridden: false },
-      toolRepairDebugLog: { text: 'false', overridden: false },
-    }),
+    useSettings: (select) => select(settingsSnapshot()),
     edit() {},
     resetField() {},
   })
@@ -283,6 +314,80 @@ test('settings page exposes the advisor switch, mode and interval with a step su
   assert.ok(serialized.includes('顾问介入方式'))
   assert.ok(serialized.includes('步'))
 })
+
+test('select menus hand the host Menu a label for every item', () => {
+  const { client } = loadClient()
+  const tree = client.BundleSettingsPage({
+    view: 'full',
+    t: (key) => key,
+    useSettings: (select) => select(settingsSnapshot()),
+    edit() {},
+    resetField() {},
+  })
+  // 测试里的 React 只是记录 createElement，不会递归调用组件；这里手动
+  // 展开 SelectField，才能看到它交给宿主 Menu 的 items。
+  const selectFields = []
+  walkElements(tree, (node) => {
+    if (typeof node.type === 'function' && node.type.name === 'SelectField') selectFields.push(node)
+  })
+  const menus = []
+  for (const field of selectFields) {
+    walkElements(field.type(field.props), (node) => {
+      if (typeof node.type === 'function' && node.type.name === 'Menu') menus.push(node)
+    })
+  }
+  assert.ok(menus.length >= 5, 'the form renders its selects through the host Menu')
+  for (const menu of menus) {
+    for (const item of menu.props.items) {
+      assert.notEqual(item.label, undefined, `menu item "${item.id}" has no label`)
+      assert.notEqual(item.label, null, `menu item "${item.id}" label is null`)
+    }
+  }
+  // 顾问模型目录里的「无」只有 text，没有 label；宿主 Menu 只认 label，
+  // 漏补时菜单能打开但每行空白。
+  const advisorMenu = menus.find((menu) => menu.props.items.some((item) => item.id === 'advisor-placeholder'))
+  assert.ok(advisorMenu, 'advisor model select is a menu')
+  assert.equal(advisorMenu.props.items[0].label, '无（不使用顾问）')
+})
+
+test('advisor mode and interval stay editable while the advisor switch is off', () => {
+  const { client } = loadClient()
+  const tree = client.BundleSettingsPage({
+    view: 'full',
+    t: (key) => key,
+    useSettings: (select) => select(settingsSnapshot({
+      advisor: { text: 'false', overridden: false },
+    })),
+    edit() {},
+    resetField() {},
+  })
+  const selectFields = []
+  const numberFields = []
+  walkElements(tree, (node) => {
+    if (typeof node.type !== 'function') return
+    if (node.type.name === 'SelectField') selectFields.push(node)
+    if (node.type.name === 'NumberField') numberFields.push(node)
+  })
+  const modeMenus = []
+  for (const field of selectFields) {
+    if (field.props.title !== '顾问介入方式') continue
+    walkElements(field.type(field.props), (node) => {
+      if (typeof node.type === 'function' && node.type.name === 'Menu') modeMenus.push(node)
+    })
+  }
+  const intervalInput = []
+  for (const field of numberFields) {
+    if (field.props.max !== 100) continue
+    walkElements(field.type(field.props), (node) => {
+      if (node.type === 'input' && node.props.type === 'number') intervalInput.push(node)
+    })
+  }
+  assert.equal(modeMenus.length, 1)
+  assert.equal(modeMenus[0].props.anchor.props.disabled, false, 'mode select is not locked by the advisor switch')
+  assert.equal(intervalInput.length, 1)
+  assert.equal(intervalInput[0].props.disabled, false, 'interval input is not locked by the advisor switch')
+})
+
 
 test('advisor chip always shows the state once the catalog is known', () => {
   const view = loadClient().client.advisorChipView
@@ -310,7 +415,7 @@ test('advisor chip always shows the state once the catalog is known', () => {
   // 开了但还没选：黄色状态点 + 「不用顾问」，不显示「顾问」前缀。
   const unselected = view({ hasData: true, enabled: true, selectedName: '' }, (key) => key)
   assert.equal(unselected.state, 'unselected')
-  assert.equal(unselected.value, '不用顾问')
+  assert.equal(unselected.value, '未选顾问')
   assert.equal(unselected.showLabel, false)
   assert.equal(on.showLabel, true, '选中模型时芯片仍带「顾问」前缀')
 
@@ -319,6 +424,12 @@ test('advisor chip always shows the state once the catalog is known', () => {
   assert.equal(off.state, 'off')
   assert.equal(off.value, 'M4 High')
   assert.ok(off.title.includes('顾问已关闭'))
+
+  // 开着、但选中的就是主模型：用警告色点明「不会审阅」，不能只显示蓝色「开」。
+  const same = view({ hasData: true, enabled: true, selectedName: 'M4 High', sameAsMain: true }, (key) => key)
+  assert.equal(same.state, 'same')
+  assert.equal(same.value, 'M4 High')
+  assert.ok(same.title.includes('不会审阅'))
 })
 
 test('the chip toggles the picker closed instead of reopening it', () => {
@@ -332,6 +443,104 @@ test('the chip toggles the picker closed instead of reopening it', () => {
   assert.ok(picker.component({ t: (key) => key }), 'third click opens it again')
 })
 
+test('immediate advisor writes expose a pending-settings flush', async () => {
+  const { registrations } = loadClient()
+  const config = registrations.find((entry) => entry.options.name === 'plugins.bundle.config')
+  const injected = config.options.inject()
+  assert.equal(typeof injected.flushSettings, 'function')
+  // 没有暂存改动时直接放行，不调用 save。
+  assert.equal(await injected.flushSettings(), true)
+  const picker = registrations.find((entry) => entry.options.id === 'wdx-advisor-picker')
+  assert.equal(typeof picker.options.inject('session-1').flushSettings, 'function')
+})
+
+test('consecutive no-concerns reviews fold into one group across wait rows', () => {
+  const { client } = loadClient()
+  const review = (id, step, turn = 1) => ({
+    id, at: id, kind: 'advisor', event: 'skip', noConcerns: true, sessionId: 's', turn, step,
+  })
+  const items = [
+    review(10, 41),
+    review(9, 31),
+    { id: 8, at: 8, kind: 'advisor', event: 'wait', sessionId: 's', turn: 1, step: 30 },
+    review(7, 21),
+    review(6, 11),
+    { id: 5, at: 5, kind: 'advisor', event: 'done', sessionId: 's', turn: 1, step: 1 },
+  ]
+  const folded = client.foldNoConcerns(items)
+  assert.equal(folded.groups.length, 1)
+  assert.equal(folded.groups[0].items.length, 4)
+  assert.deepEqual([...folded.groups[0].items.map((item) => item.id)], [6, 7, 9, 10])
+  assert.equal(folded.groups[0].newest.id, 10)
+  assert.equal(folded.groups[0].key, 'fold-6')
+  assert.deepEqual([...folded.folded], [6, 7, 9])
+})
+
+test('advice, failures and turn changes break the no-concerns fold', () => {
+  const { client } = loadClient()
+  const review = (id, step, turn = 1, event = 'skip') => ({
+    id, at: id, kind: 'advisor', event, noConcerns: event === 'skip', sessionId: 's', turn, step,
+  })
+  // 最新在前：建议把两组断开。
+  const splitByAdvice = [
+    review(4, 41),
+    review(3, 31),
+    review(2, 21, 1, 'done'),
+    review(1, 11),
+    review(0, 1),
+  ]
+  const first = client.foldNoConcerns(splitByAdvice)
+  assert.equal(first.groups.length, 2)
+  assert.deepEqual([...first.folded], [0, 3])
+
+  // 换轮次不合并。
+  const acrossTurns = [review(5, 31, 2), review(4, 21, 2), review(3, 11, 1), review(2, 1, 1)]
+  const second = client.foldNoConcerns(acrossTurns)
+  assert.equal(second.groups.length, 2)
+
+  // 只有一条没有意见时不折。
+  const single = client.foldNoConcerns([review(6, 11), { id: 7, at: 7, kind: 'recap', event: 'done' }])
+  assert.equal(single.groups.length, 0)
+  assert.equal(single.folded.length, 0)
+})
+
+test('repeated identical review advice folds to the latest review', () => {
+  const { client } = loadClient()
+  const review = (seq, step, at, summary) => ({
+    id: seq, seq, kind: 'advisor', turn: 1, step, at, summary, provider: 'p', model: 'm', modelName: 'M', steps: 10, durationMs: 1000,
+  })
+  const items = [
+    review(4, 31, 4, '同一建议'),
+    review(3, 21, 3, '同一建议'),
+    review(2, 11, 2, '另一建议'),
+    review(1, 1, 1, '同一建议'),
+  ]
+  const folded = client.foldReviewAdvice(items)
+  assert.equal(folded.length, 3)
+  assert.equal(folded[0].step, 31)
+  assert.equal(folded[0].foldCount, 2)
+  assert.equal(folded[0].foldFirstStep, 21)
+  assert.equal(folded[0].foldLastStep, 31)
+  assert.equal(folded[1].summary, '另一建议')
+  assert.equal(folded[2].step, 1)
+  assert.equal('foldCount' in folded[2], false)
+
+  // 只有一条时清掉旧的折标记，避免切换筛选后还显示 ×N。
+  const stale = client.foldReviewAdvice([items[0]])
+  assert.equal('foldCount' in stale[0], false)
+
+  // 进度条目不打断同一建议的连续，也不会被删掉。
+  const withProgress = [
+    review(3, 31, 3, 'A'),
+    { id: 9, seq: 9, kind: 'progress', turn: 1, at: 9, summary: '进度' },
+    review(2, 21, 2, 'A'),
+  ]
+  const mixed = client.foldReviewAdvice(withProgress)
+  assert.equal(mixed.length, 2)
+  assert.equal(mixed[0].foldCount, 2)
+  assert.equal(mixed[1].kind, 'progress')
+})
+
 test('advisor status chip is registered on the composer tool row', () => {
   const { registrations } = loadClient()
   const chip = registrations.find((entry) => entry.options.id === 'wdx-advisor-chip')
@@ -343,4 +552,21 @@ test('advisor status chip is registered on the composer tool row', () => {
   // 常驻组件把顾问这一组 CSS 挂进 DOM：模型菜单行和芯片都靠它，不能只在浮层里挂。
   const tree = styleHost.component({ t: (key) => key })
   assert.equal(tree.props.scope, 'advisor')
+})
+
+test('advisor settings page follows the host current session, not the last chip', () => {
+  const { registrations } = loadClient({
+    uiSession: {
+      adapter: {
+        current: {
+          getSnapshot: () => ({ key: 'session-ui' }),
+          subscribe: () => () => {},
+        },
+      },
+    },
+  })
+  const configPage = registrations.find((entry) => entry.options.name === 'plugins.bundle.config')
+  assert.ok(configPage, 'config page registered')
+  const injected = configPage.options.inject()
+  assert.equal(injected.activeSession(), 'session-ui')
 })

@@ -11,6 +11,7 @@
  * - 模型失败时退回「要求 · 结果」的本地短拼接，保证这一行不会空着。
  */
 
+import { markTraceCall } from './llmStats.js'
 import { messageText } from './prediction.js'
 
 const MAX_SUMMARY_INPUT_USER = 700
@@ -24,7 +25,6 @@ export const DEFAULT_COOLDOWN_TURNS = 1
 export const DEFAULT_SIMILARITY_THRESHOLD = 0.9
 export const DEFAULT_MAX_WORDS = 40
 
-const MAX_MESSAGES = 6
 const MAX_MESSAGE_CHARS = 800
 const MAX_USER_CHARS = 120
 const MAX_ASSISTANT_CHARS = 180
@@ -102,44 +102,49 @@ function assistantSummary(text) {
  * 返回 null 表示没有足够的历史（空会话或只有工具消息）。
  *
  * @param {Array<object>} messages - Session.deriveMessages() 的结果
- * @param {{ maxMessages?: number, maxMessageChars?: number }} [options]
+ * @param {{ maxMessageChars?: number }} [options]
  * @returns {{ kind: 'answered'|'question'|'waiting'|'assistant', user: string|null, assistant: string|null, question: string|null }|null}
  */
 export function buildRecap(messages, options = {}) {
-  const maxMessages = options.maxMessages ?? MAX_MESSAGES
   const maxMessageChars = options.maxMessageChars ?? MAX_MESSAGE_CHARS
 
   const items = []
   for (const message of messages ?? []) {
     if (!message || (message.role !== 'user' && message.role !== 'assistant')) continue
-    if (message.role === 'user' && message.source && message.source.kind !== 'user') continue
+    // 定时任务发起的轮次也是一次真实用户请求；把它排除会让摘要只剩助手独白，
+    // 用户诉求丢失。用户回答（user-question-reply）仍不算新一轮的请求。
+    if (message.role === 'user' && message.source
+      && message.source.kind !== 'user' && message.source.kind !== 'schedule') continue
     const raw = messageText(message)
     if (raw === '') continue
     items.push({ role: message.role, text: clip(raw, maxMessageChars) })
   }
   if (items.length === 0) return null
 
-  const tail = items.slice(-maxMessages)
+  // 不能只看最后 6 条：一轮走几十步时，用户请求早被挤出窗口，摘要就只剩
+  // 「助手建议……」而没有用户要什么。最后一条用户消息就是这一轮的请求。
   let lastUser = -1
   let lastAssistant = -1
-  for (let index = 0; index < tail.length; index += 1) {
-    if (tail[index].role === 'user') lastUser = index
+  for (let index = 0; index < items.length; index += 1) {
+    if (items[index].role === 'user') lastUser = index
     else lastAssistant = index
   }
 
-  const user = lastUser === -1 ? null : firstLine(tail[lastUser].text, MAX_USER_CHARS) || null
+  const user = lastUser === -1 ? null : firstLine(items[lastUser].text, MAX_USER_CHARS) || null
 
   if (lastAssistant === -1) {
     return { kind: 'waiting', user, assistant: null, question: null }
   }
+  const assistantText = items[lastAssistant].text
   if (lastUser === -1) {
-    return { kind: 'assistant', user: null, assistant: assistantSummary(tail[lastAssistant].text), question: null }
+    // 没有用户消息时也要认出最后一句是不是问句，否则待跟进标记会漏。
+    const question = lastQuestion(assistantText)
+    return { kind: 'assistant', user: null, assistant: assistantSummary(assistantText), question: question === '' ? null : question }
   }
   if (lastAssistant < lastUser) {
     return { kind: 'waiting', user, assistant: null, question: null }
   }
 
-  const assistantText = tail[lastAssistant].text
   const question = lastQuestion(assistantText)
   if (question !== '') {
     return { kind: 'question', user, assistant: null, question }
@@ -157,7 +162,8 @@ export function countUserTurns(messages) {
   let count = 0
   for (const message of messages ?? []) {
     if (!message || message.role !== 'user') continue
-    if (message.source && message.source.kind !== 'user') continue
+    // 定时任务触发的也是一轮：不数它会让退回计数时的轮次编号偏小。
+    if (message.source && message.source.kind !== 'user' && message.source.kind !== 'schedule') continue
     if (messageText(message) !== '') count += 1
   }
   return count
@@ -368,7 +374,7 @@ export function resolveModelCandidates({ selection } = {}) {
   return [{ provider, model }]
 }
 
-async function streamOnce({ service, candidate, system, prompt, maxWords, signal, timeoutMs, reasoningEffort = '' }) {
+async function streamOnce({ service, candidate, system, prompt, maxWords, signal, timeoutMs, reasoningEffort = '', trace = null }) {
   const controller = new AbortController()
   let timedOut = false
   const timer = setTimeout(() => {
@@ -383,7 +389,7 @@ async function streamOnce({ service, candidate, system, prompt, maxWords, signal
   let text = ''
   let finished = false
   try {
-    const stream = service.stream({
+    const options = {
       provider: candidate.provider,
       model: candidate.model,
       system,
@@ -395,7 +401,9 @@ async function streamOnce({ service, candidate, system, prompt, maxWords, signal
       temperature: 0.3,
       signal: controller.signal,
       ...reasoningEffort === '' ? {} : { reasoningEffort },
-    })
+    }
+    if (trace !== null && typeof trace === 'object') markTraceCall(options, trace)
+    const stream = service.stream(options)
     for await (const chunk of stream) {
       if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
       if (chunk.type === 'finish') {
@@ -482,7 +490,7 @@ async function lowestReasoningEffort(service, candidate, signal) {
  * 按模型链尝试生成一段文字；全部失败返回 null，由调用方退回本地兜底。
  * @returns {Promise<{ text: string, provider: string, model: string }|null>}
  */
-async function generateWithChain({ llm, selection, system, prompt, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, acceptSalvage = true, validate = null }) {
+async function generateWithChain({ llm, selection, system, prompt, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, acceptSalvage = true, validate = null, trace = null }) {
   const service = typeof llm === 'function' ? llm() : llm
   if (!service || typeof service.stream !== 'function') return null
   const candidates = resolveModelCandidates({ selection })
@@ -497,7 +505,7 @@ async function generateWithChain({ llm, selection, system, prompt, maxWords, sig
       const remaining = deadline - Date.now()
       if (remaining <= 0) break
       try {
-        const text = await streamOnce({ service, candidate, system, prompt, maxWords, signal, timeoutMs: Math.min(timeoutMs, remaining), reasoningEffort })
+        const text = await streamOnce({ service, candidate, system, prompt, maxWords, signal, timeoutMs: Math.min(timeoutMs, remaining), reasoningEffort, trace })
         if (unfinishedEnding(text)) {
           // 模型写了半句就停（「…表前缀已替换，待」）：先在同一模型上重试一次。
           log(`[wdx-relief] model ${candidate.provider}/${candidate.model} returned a half sentence`)
@@ -537,7 +545,7 @@ async function generateWithChain({ llm, selection, system, prompt, maxWords, sig
  * 按链尝试生成摘要；全部失败返回 null，由调用方退回本地拼接。
  * @returns {Promise<{ text: string, provider: string, model: string }|null>}
  */
-export async function generateSummary({ llm, selection, recap, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {} }) {
+export async function generateSummary({ llm, selection, recap, maxWords, signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, trace = null }) {
   return generateWithChain({
     llm,
     selection,
@@ -547,6 +555,7 @@ export async function generateSummary({ llm, selection, recap, maxWords, signal,
     signal,
     timeoutMs,
     log,
+    trace,
   })
 }
 
@@ -663,7 +672,7 @@ export function usableProgressText(text, { lang = 'zh', reasoning = '' } = {}) {
   return true
 }
 
-export async function generateProgressSummary({ llm, selection, progress, lang = 'zh', signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, maxWords = DEFAULT_PROGRESS_WORDS }) {
+export async function generateProgressSummary({ llm, selection, progress, lang = 'zh', signal, timeoutMs = SUMMARY_TIMEOUT_MS, log = () => {}, maxWords = DEFAULT_PROGRESS_WORDS, trace = null }) {
   return generateWithChain({
     llm,
     selection,
@@ -674,6 +683,7 @@ export async function generateProgressSummary({ llm, selection, progress, lang =
     timeoutMs,
     log,
     acceptSalvage: false,
+    trace,
     validate: (text) => usableProgressText(text, { lang, reasoning: progress && progress.reasoning }),
   })
 }
@@ -713,6 +723,8 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
   /** sessionId -> { key, turn, recap, generatedTurn, model } */
   const cache = new Map()
   const inFlight = new Map()
+  /** turn/end 时拍下的快照：客户端稍后请求同一轮时用它，避免重新 derive 到下一轮。 */
+  const capturedTurns = new Map()
 
   /** 生效的开关与阈值；模型不在这里选，直接用这条会话当前的模型。 */
   function effectiveSettings() {
@@ -737,12 +749,54 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
     cache.set(sessionId, value)
   }
 
+  function rememberCaptured(sessionId, turn, recap) {
+    const key = `${sessionId}\u0000${turn}`
+    if (capturedTurns.size >= 200) {
+      const oldest = capturedTurns.keys().next().value
+      if (oldest !== undefined) capturedTurns.delete(oldest)
+    }
+    capturedTurns.set(key, recap)
+  }
+
+  /**
+   * 历史里同一轮的现成摘要。进程重启/插件重载后内存缓存为空，若再用模型
+   * 生成一句新话，行上和面板会长期显示两份不同的摘要；这里直接复用历史。
+   */
+  function storedRecapOf(sessionId, turn) {
+    if (!history || typeof history.list !== 'function' || turn < 1) return null
+    let items = []
+    try {
+      items = history.list(sessionId)
+    } catch (error) {
+      log('[wdx-relief] recap history read failed', error)
+      return null
+    }
+    for (const item of items) {
+      if (!item || item.kind === 'progress' || item.kind === 'advisor') continue
+      if (item.turn !== turn) continue
+      if (typeof item.summary !== 'string' || item.summary === '') continue
+      // 本地兜底（degraded）不算「已生成」，模型恢复后仍要替换它。
+      if (item.degraded === true) continue
+      return {
+        kind: item.kind ?? null,
+        user: typeof item.user === 'string' ? item.user : null,
+        assistant: typeof item.assistant === 'string' ? item.assistant : null,
+        question: typeof item.question === 'string' ? item.question : null,
+        summary: item.summary,
+        turn,
+      }
+    }
+    return null
+  }
+
   /**
    * 用已经解析好的一轮内容生成 / 复用摘要。
    * 客户端会传 sessionId 让这里自己 deriveMessages；Host 兜底则直接喂 turn/end
    * 时拍下的快照，避免下一轮已经开始、摘要跑偏。
+   * `turnSource` 标出这个轮次是事件给的还是数出来的：事件轮次是可靠编号，
+   * 历史读取时不能再按写入时间把它顺延成新轮次。
    */
-  async function generateFrom(sessionId, session, turn, recap, signal, settings) {
+  async function generateFrom(sessionId, session, turn, recap, signal, settings, turnSource = 'count') {
     const key = recapKey(turn, recap)
     const previous = cache.get(sessionId)
     if (previous !== undefined && previous.key === key) {
@@ -753,13 +807,30 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
       return { recap: previous?.recap ?? null, turn, skipped: 'min-turns' }
     }
 
-    if (previous !== undefined && turn - previous.generatedTurn < settings.cooldownTurns) {
+    const stored = storedRecapOf(sessionId, turn)
+    if (stored !== null) {
+      remember(sessionId, { key, turn, recap: stored, generatedTurn: turn, model: null })
+      return { recap: stored, turn, cached: true, model: null }
+    }
+
+    if (previous !== undefined
+      && turn >= previous.generatedTurn
+      && turn - previous.generatedTurn < settings.cooldownTurns) {
       return { recap: previous.recap, turn, skipped: 'cooldown', model: previous.model }
     }
 
     const flightKey = `${sessionId}\u0000${key}`
     const pending = inFlight.get(flightKey)
     if (pending !== undefined) return pending
+
+    const append = (entry) => {
+      if (!history || typeof history.append !== 'function') return
+      try {
+        history.append({ sessionId, seq: session.seq, ...entry, ...(turnSource === 'event' ? { turnSource: 'event' } : {}) })
+      } catch (error) {
+        log('[wdx-relief] recap history append failed', error)
+      }
+    }
 
     const task = (async () => {
       const generated = await generateSummary({
@@ -769,6 +840,7 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
         maxWords: settings.maxWords,
         signal,
         log,
+        trace: { sessionId, kind: 'summary' },
       })
       const text = generated === null ? limitWords(fallbackSummary(recap), settings.maxWords) : generated.text
       const degraded = generated === null
@@ -777,33 +849,25 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
       // 已经显示在输入框上方，就照样写入历史，避免「行上有、面板里没有」。
       // 后续模型恢复并生成同轮摘要时，历史会把这条 degraded 记录替换掉。
       if (degraded) {
-        if (history && text !== '') {
-          try {
-            history.append({ sessionId, seq: session.seq, ...recap, summary: text, turn, degraded: true })
-          } catch (error) {
-            log('[wdx-relief] recap history append failed', error)
-          }
-        }
+        if (text !== '') append({ ...recap, summary: text, turn, degraded: true })
         return { recap: { ...recap, summary: text, turn }, turn, model: null, degraded: true }
       }
 
       if (previous !== undefined && previous.recap.summary && text !== '' && settings.similarityThreshold > 0 && similarity(previous.recap.summary, text) >= settings.similarityThreshold) {
+        // 文字沿用上一轮，但这一轮的 user/assistant/question 必须是当轮的：
+        // 否则面板展开「回复」时会把上一轮的回答当成本轮的。
+        const final = { ...recap, summary: previous.recap.summary, turn }
         const kept = {
-          ...previous,
           key,
           turn,
+          recap: final,
           generatedTurn: turn,
+          model: previous.model,
         }
         remember(sessionId, kept)
         // 摘要文字沿用了上一轮，但这一轮仍然要有一条自己的记录，方便按轮次分组回看。
-        if (history) {
-          try {
-            history.append({ sessionId, seq: session.seq, ...recap, summary: kept.recap.summary, turn })
-          } catch (error) {
-            log('[wdx-relief] recap history append failed', error)
-          }
-        }
-        return { recap: kept.recap, turn, kept: true, model: kept.model, degraded: generated === null }
+        append({ ...final, turn })
+        return { recap: final, turn, kept: true, model: kept.model, degraded: false }
       }
 
       const final = { ...recap, summary: text, turn }
@@ -815,13 +879,7 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
         model: generated === null ? null : `${generated.provider}/${generated.model}`,
       }
       remember(sessionId, state)
-      if (history) {
-        try {
-          history.append({ sessionId, seq: session.seq, ...final })
-        } catch (error) {
-          log('[wdx-relief] recap history append failed', error)
-        }
-      }
+      append({ ...final, turn })
       return { recap: final, turn, model: state.model, degraded }
     })()
 
@@ -854,6 +912,14 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
         throw error
       }
 
+      const eventTurn = positiveTurn(requestedTurn)
+      // Host 兜底在 turn/end 时同步拍过这一轮；客户端稍后到达的请求直接复用，
+      // 避免在下一轮已经开始后重新 derive，把下一轮的输入算进上一轮摘要。
+      if (eventTurn > 0) {
+        const captured = capturedTurns.get(`${sessionId}\u0000${eventTurn}`)
+        if (captured !== undefined) return generateFrom(sessionId, session, eventTurn, captured, signal, settings, 'event')
+      }
+
       let messages
       try {
         messages = session.deriveMessages()
@@ -865,12 +931,11 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
       // 轮次优先用调用方给的 turn（客户端从 turn/start 事件拿到的编号）。
       // deriveMessages 在上下文压缩后会变短，countUserTurns 会从 44 掉到 13，
       // 导致同一会话里的摘要轮次来回跳；只有拿不到事件轮次时才退回计数。
-      const eventTurn = positiveTurn(requestedTurn)
       const turn = eventTurn > 0 ? eventTurn : countUserTurns(messages)
       const recap = buildRecap(messages)
       if (recap === null) return { recap: null, turn }
 
-      return generateFrom(sessionId, session, turn, recap, signal, settings)
+      return generateFrom(sessionId, session, turn, recap, signal, settings, eventTurn > 0 ? 'event' : 'count')
     },
 
     /**
@@ -901,7 +966,8 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
         error.code = 'invalid-params'
         throw error
       }
-      return generateFrom(sessionId, session, turn, recap, signal, settings)
+      rememberCaptured(sessionId, turn, recap)
+      return generateFrom(sessionId, session, turn, recap, signal, settings, captured.turnSource === 'count' ? 'count' : 'event')
     },
 
     /**
@@ -909,8 +975,9 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
      * 生成叙述性进展；模型不可用或功能关闭时返回 null，由路由用客户端兜底。
      */
     async summarizeProgress(sessionId, entry, signal) {
-      const settings = effectiveSettings()
-      if (!settings.enabled) return null
+      // 进度模型摘要跟「实时进度」走，不和「输入框上方语义摘要」绑在一起：
+      // 两个开关各自描述自己的功能，关掉摘要不该让进度偷偷失去模型改写。
+      if (read(config, 'recapProgress', true) === false) return null
       const digest = entry && entry.digest && typeof entry.digest === 'object' ? entry.digest : null
       if (digest === null) return null
       // 这段时间既没有思考、动作，也没有后台任务输出时，模型只能编泛泛的话；
@@ -934,10 +1001,12 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
         goal = ''
         turnReply = ''
       }
-      // 客户端从事件窗口取到的「这一轮用户要什么」比会话最后一条用户消息更贴近这个窗口。
-      const digestGoal = typeof digest.goal === 'string' ? digest.goal.trim() : ''
-      if (digestGoal !== '') goal = digestGoal
-
+      // 后台任务跨轮后，Host 会带任务起点那一轮的目标/回复；不能让上一轮的承诺
+      // 被当前轮的 deriveMessages 覆盖。
+      const digestGoalField = typeof digest.goal === 'string' ? digest.goal.trim() : ''
+      const digestReplyField = typeof digest.turnReply === 'string' ? digest.turnReply.trim() : ''
+      if (digestGoalField !== '') goal = digestGoalField
+      if (digestReplyField !== '') turnReply = digestReplyField
       const bucket = positiveInt(Number(entry.bucket), 1)
       const windowMs = positiveInt(Number(entry.windowMs), 600000)
       const turnStartedAt = positiveInt(Number(entry.turnStartedAt), 0)
@@ -980,6 +1049,7 @@ export function createRecapService({ config, sessions, llm, modelForSession = ()
       const generated = await generateProgressSummary({
         llm,
         selection: selectionOf(sessionId),
+        trace: { sessionId, kind: 'summary' },
         progress: {
           goal,
           turnReply,

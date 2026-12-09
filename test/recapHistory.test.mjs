@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -214,6 +214,16 @@ test('history keeps at most one summary per turn, even when the text repeats', (
   assert.deepEqual([...history.list('s1').map((item) => item.turn)], [3, 2, 1])
 })
 
+test('event-sourced turn numbers are not renumbered by later writes', () => {
+  const { dir, history } = store()
+  // 第 2 轮的摘要先写完，第 1 轮的慢请求后到：两个轮次都来自事件，是可靠编号。
+  assert.equal(history.append({ sessionId: 's1', seq: 10, turn: 2, kind: 'answered', summary: '第 2 轮', turnSource: 'event', at: 1000 }), true)
+  assert.equal(history.append({ sessionId: 's1', seq: 20, turn: 1, kind: 'answered', summary: '第 1 轮慢回来', turnSource: 'event', at: 2000 }), true)
+  const reopened = createRecapHistory({ file: join(dir, 'recaps.json') })
+  const late = reopened.list('s1').find((item) => item.summary === '第 1 轮慢回来')
+  assert.equal(late.turn, 1)
+})
+
 test('legacy inflated turn numbers are repaired from the session log', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wdx-recap-'))
   const file = join(dir, 'recaps.json')
@@ -263,4 +273,88 @@ test('a turn jump in another session no longer inflates this session', () => {
 
   const reopened = createRecapHistory({ file: join(dir, 'recaps.json') })
   assert.deepEqual([...reopened.list('s1').map((item) => item.turn)], [2, 1])
+})
+
+test('a model progress entry replaces a Host local entry for the same bucket', () => {
+  const history = createRecapHistory({ file: join(mkdtempSync(join(tmpdir(), 'wdx-history-')), 'recaps.json') })
+  const base = {
+    sessionId: 's1', seq: 2, kind: 'progress', turn: 4, bucket: 2, anchor: 900,
+    status: 'stalled', summary: 'Host 本地摘要', activity: '读文件',
+    elapsedMs: 600000, silenceMs: 1200000, steps: 2, windowMs: 600000,
+    windowFromMs: 1200000, windowToMs: 1800000, turnStartedAt: 900,
+    generated: false, host: true, at: 1500000,
+  }
+  assert.equal(history.append(base), true)
+  const upgraded = { ...base, summary: '模型写出的进展', generated: true, host: false, at: 1600000 }
+  assert.equal(history.append(upgraded), true)
+  const items = history.list('s1')
+  assert.equal(items.length, 1, 'same bucket keeps exactly one entry')
+  assert.equal(items[0].summary, '模型写出的进展')
+  assert.equal(items[0].generated, true)
+  assert.equal(items[0].host, false)
+  // A later Host local retry must not downgrade the model version.
+  assert.equal(history.append(base), false)
+  assert.equal(history.list('s1')[0].summary, '模型写出的进展')
+})
+
+test('an unreadable history is preserved before a new one is written', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wdx-recap-corrupt-'))
+  const file = join(dir, 'recaps.json')
+  writeFileSync(file, '{"version":2,"entries":[', 'utf8')
+  const history = createRecapHistory({ file })
+  assert.deepEqual(history.list('s1'), [])
+  const backups = readdirSync(dir).filter((name) => name.startsWith('recaps.json.corrupt-'))
+  assert.equal(backups.length, 1)
+  assert.match(readFileSync(join(dir, backups[0]), 'utf8'), /entries/)
+  assert.equal(history.append({ sessionId: 's1', seq: 3, turn: 1, kind: 'answered', summary: '新的摘要', at: 1 }), true)
+  const now = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(now.entries.length, 1)
+})
+
+test('append reports failure when the history cannot be written', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wdx-recap-ro-'))
+  const file = join(dir, 'recaps.json')
+  const history = createRecapHistory({ file })
+  assert.equal(history.append({ sessionId: 's1', seq: 1, turn: 1, kind: 'answered', summary: '第一轮', at: 1 }), true)
+  chmodSync(dir, 0o555)
+  try {
+    assert.equal(history.append({ sessionId: 's1', seq: 2, turn: 2, kind: 'answered', summary: '第二轮', at: 2 }), false)
+  } finally {
+    chmodSync(dir, 0o755)
+  }
+  // 失败不改变内存里的旧快照。
+  assert.deepEqual(history.list('s1').map((item) => item.summary), ['第一轮'])
+})
+
+test('per-session and degraded retention keep recent real entries', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wdx-recap-cap-'))
+  const file = join(dir, 'recaps.json')
+  const history = createRecapHistory({ file, maxEntries: 10, maxPerSession: 2 })
+  assert.equal(history.append({ sessionId: 's1', seq: 1, turn: 1, kind: 'answered', summary: '一', at: 1 }), true)
+  assert.equal(history.append({ sessionId: 's1', seq: 2, turn: 2, kind: 'answered', summary: '二', at: 2 }), true)
+  assert.equal(history.append({ sessionId: 's1', seq: 3, turn: 3, kind: 'answered', summary: '三', at: 3 }), true)
+  assert.deepEqual(history.list('s1').map((item) => item.summary), ['三', '二'])
+
+  const degraded = createRecapHistory({ file: join(dir, 'degraded.json'), maxEntries: 2, maxPerSession: 10 })
+  degraded.append({ sessionId: 's1', seq: 1, turn: 1, kind: 'answered', summary: '真一', at: 1 })
+  degraded.append({ sessionId: 's1', seq: 2, turn: 2, kind: 'answered', summary: '本地兜底', degraded: true, at: 2 })
+  degraded.append({ sessionId: 's1', seq: 3, turn: 3, kind: 'answered', summary: '真三', at: 3 })
+  assert.deepEqual(degraded.list('s1').map((item) => item.summary), ['真三', '真一'])
+})
+
+test('a stale instance merges disk entries instead of overwriting them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wdx-recap-merge-'))
+  const file = join(dir, 'recaps.json')
+  const first = createRecapHistory({ file })
+  assert.equal(first.append({ sessionId: 's1', seq: 1, turn: 1, kind: 'answered', summary: '一', at: 1 }), true)
+  // 另一个实例/进程写下第二轮。
+  const disk = JSON.parse(readFileSync(file, 'utf8'))
+  disk.entries.push({ sessionId: 's1', seq: 2, turn: 2, kind: 'answered', summary: '外来二', at: 2 })
+  writeFileSync(file, JSON.stringify(disk))
+  // 这个实例只知道第一轮；append 后不能让外来的第二轮消失。
+  assert.equal(first.append({ sessionId: 's1', seq: 3, turn: 3, kind: 'answered', summary: '三', at: 3 }), true)
+  const reopened = createRecapHistory({ file })
+  assert.deepEqual(reopened.list('s1').map((item) => item.summary), ['三', '外来二', '一'])
+  first.dispose()
+  assert.equal(first.append({ sessionId: 's1', seq: 4, turn: 4, kind: 'answered', summary: '四', at: 4 }), false)
 })

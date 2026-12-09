@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -98,6 +98,7 @@ function createHostContext(output = '修一下失败的测试', options = {}) {
 function recapConfig(options = {}) {
   const values = {
     recap: options.recap ?? true,
+    recapProgress: options.recapProgress,
     recapMinTurns: options.minTurns ?? 1,
     recapCooldownTurns: options.cooldownTurns ?? 1,
     recapSimilarityThreshold: 1,
@@ -146,6 +147,7 @@ test('host plugin declares its route and config', () => {
   assert.equal(config.writingStyle.get(), false)
   assert.equal(config.baseStyle.get(), 'default')
   assert.equal(config.customInstructions.get(), '')
+  assert.equal(config.potatoSister.get(), true)
   assert.equal(config.toolRepair.get(), true)
   assert.equal(config.toolRepairJson.get(), true)
   assert.equal(config.toolRepairLang.get(), 'zh')
@@ -167,10 +169,15 @@ test('host route returns a prediction and then serves it from cache', async () =
   const route = host.route()
   assert.equal(route.path, ROUTE_PATH)
   assert.deepEqual(route.methods, ['POST'])
-  assert.equal(host.ctx.sections.length, 1)
+  assert.equal(host.ctx.sections.length, 2)
   assert.equal(host.ctx.sections[0].name, 'wdx-relief:reply-style')
   assert.equal(host.ctx.sections[0].interpolate, false)
   assert.ok(host.ctx.sections[0].text().includes('保持回复简短'))
+  assert.equal(host.ctx.sections[1].name, 'wdx-relief:potato-sister')
+  assert.equal(host.ctx.sections[1].interpolate, false)
+  assert.ok(host.ctx.sections[1].order > host.ctx.sections[0].order)
+  assert.ok(host.ctx.sections[1].text().includes('土豆姐模式'))
+  assert.ok(host.ctx.sections[1].text().includes('be empirical'))
 
   const first = await route.fetch(request({ sessionId: 'session-1' }))
   assert.equal(first.status, 200)
@@ -224,6 +231,8 @@ test('recap route returns the last turn and caches it', async () => {
 })
 
 test('trace route explains what the recap actually did', async () => {
+  // 这一步要从「真的生成」开始：同目录里前一个用例写下的历史会让首个请求直接命中缓存。
+  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
   const host = createHostContext()
   apply(host.ctx, recapConfig())
   const recap = host.route(RECAP_PATH)
@@ -295,6 +304,11 @@ test('recap route records a local fallback so the panel matches the composer lin
   assert.equal(items.length, 1)
   assert.equal(items[0].summary, body.data.recap.summary)
   assert.equal(items[0].degraded, true)
+
+  const trace = await host.route(TRACE_PATH).fetch(request({ sessionId: 'fallback-1' }, TRACE_PATH))
+  const entry = (await trace.json()).data.items.find((item) => item.kind === 'recap')
+  assert.equal(entry.event, 'error', 'a local fallback is not a successful model summary')
+  assert.match(entry.detail, /本地兜底/)
 })
 
 test('turn/end fills in a recap when no client is watching', async () => {
@@ -497,9 +511,62 @@ test('progress route keeps the action summary when the model echoes the scratchp
   assert.equal(item.generated, false)
 })
 
-test('progress route keeps the local summary when the recap model is off', async () => {
+test('progress route upgrades a Host local entry when the model is available', async () => {
+  const host = createHostContext(undefined, { sessionId: 'progress-upgrade' })
+  const file = join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json')
+  let entries = []
+  try {
+    entries = JSON.parse(readFileSync(file, 'utf8')).entries || []
+  } catch (error) {
+    entries = []
+  }
+  const seeded = {
+    sessionId: 'progress-upgrade', seq: 2, kind: 'progress', turn: 1, bucket: 1, anchor: 0,
+    status: 'stalled', summary: 'Host 本地摘要', activity: '读文件', elapsedMs: 600000,
+    silenceMs: 600000, steps: 1, windowMs: 600000, windowFromMs: 0, windowToMs: 600000,
+    turnStartedAt: 0, generated: false, host: true, at: 1000,
+  }
+  mkdirSync(join(process.env.DSH_HOME, 'wdx-relief'), { recursive: true })
+  writeFileSync(file, JSON.stringify({ version: 2, entries: [...entries, seeded] }, null, 1))
+  apply(host.ctx, recapConfig())
+  const entry = {
+    turn: 1, bucket: 1, anchor: 0, status: 'stalled', summary: '本地文案', activity: '读文件',
+    windowMs: 600000, windowFromMs: 0, windowToMs: 600000, elapsedMs: 600000, silenceMs: 600000,
+    steps: 1, digest: { reasoning: '在读文件', actions: ['read'], replies: '' },
+  }
+  const response = await host.route(PROGRESS_PATH).fetch(request({ sessionId: 'progress-upgrade', entry }, PROGRESS_PATH))
+  assert.deepEqual(await response.json(), { ok: true, data: { appended: true } })
+  assert.equal(host.llmCalls(), 1, 'the client request must be allowed to generate a model summary')
+  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'progress-upgrade' }, RECAPS_PATH))
+  const items = (await list.json()).data.items
+  assert.equal(items.length, 1, 'the same bucket keeps one row')
+  assert.equal(items[0].summary, '修一下失败的测试')
+  assert.equal(items[0].generated, true)
+  assert.equal(items[0].host, false)
+})
+
+test('progress route does not duplicate a bucket when the refresh shifted its anchor', async () => {
+  const host = createHostContext(undefined, { sessionId: 'progress-shift' })
+  apply(host.ctx, recapConfig())
+  const base = {
+    turn: 1, bucket: 1, anchor: 1000, status: 'stalled', summary: '第一档', activity: '读文件',
+    windowMs: 600000, windowFromMs: 1000, windowToMs: 601000, elapsedMs: 600000, silenceMs: 600000,
+    steps: 1, digest: { reasoning: '读文件', actions: ['read'], replies: '' },
+  }
+  const first = await host.route(PROGRESS_PATH).fetch(request({ sessionId: 'progress-shift', entry: base }, PROGRESS_PATH))
+  assert.deepEqual(await first.json(), { ok: true, data: { appended: true } })
+  const shifted = { ...base, anchor: 900000, windowFromMs: 900000, windowToMs: 1500000, summary: '偏移后' }
+  const second = await host.route(PROGRESS_PATH).fetch(request({ sessionId: 'progress-shift', entry: shifted }, PROGRESS_PATH))
+  assert.deepEqual(await second.json(), { ok: true, data: { appended: false } })
+  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'progress-shift' }, RECAPS_PATH))
+  const items = (await list.json()).data.items
+  assert.equal(items.length, 1)
+  assert.equal(items[0].summary, '修一下失败的测试')
+})
+
+test('progress route keeps the local summary when realtime progress is off', async () => {
   const host = createHostContext()
-  apply(host.ctx, recapConfig({ recap: false }))
+  apply(host.ctx, recapConfig({ recapProgress: false }))
   const entry = {
     turn: 1,
     bucket: 1,
@@ -810,6 +877,7 @@ test('client bundle registers the composer ghost prediction and settings page', 
   assert.equal(settings.verbosity.text, 'low')
   assert.equal(settings.actionable.text, 'true')
   assert.equal(settings.eli5.text, 'true')
+  assert.equal(settings.potatoSister.text, 'true')
   assert.equal(settings.style.text, 'default')
   assert.equal(settings.customInstructions.text, '')
   assert.equal(settings.toolRepair.text, 'true')
@@ -868,6 +936,7 @@ test('bundle settings page exposes the tool-call guard controls', () => {
     verbosity: field('low'),
     actionable: field('true'),
     eli5: field('true'),
+    potatoSister: field('true'),
     style: field('default'),
     customInstructions: field(''),
     toolRepair: field('true'),
@@ -898,7 +967,7 @@ test('bundle settings page exposes the tool-call guard controls', () => {
     for (const child of node.children || []) walk(child)
   })(tree)
 
-  for (const key of ['features', 'turnLine', 'reply', 'toolRepair', 'toolRepairJson', 'recap', 'recapProgress', 'stallSeconds', 'recapActivity', 'recap', 'eli5', 'toolRepairLang', 'toolRepairMaxCorrections', 'toolRepairDebugLog', 'defaultTab']) {
+  for (const key of ['features', 'turnLine', 'reply', 'potato', 'toolRepair', 'toolRepairJson', 'recap', 'recapProgress', 'stallSeconds', 'recapActivity', 'recap', 'eli5', 'potatoSister', 'toolRepairLang', 'toolRepairMaxCorrections', 'toolRepairDebugLog', 'defaultTab']) {
     assert.ok(keys.includes(key), key)
   }
   for (const key of ['recapTiming', 'recapReasoning', 'recapPlacement', 'minTurns', 'cooldownTurns', 'similarity', 'maxWords', 'length', 'writing']) {
@@ -963,7 +1032,7 @@ test('progress snapshots use the 10 minute bucket and stay compact', () => {
   assert.equal(first.turn, 3)
   assert.equal(first.bucket, 1)
   assert.equal(first.status, 'stalled')
-  assert.equal(first.silenceMs, 600000)
+  assert.equal(first.silenceMs, 602000)
   assert.equal(first.elapsedMs, 602000)
   assert.equal(first.steps, 1)
   assert.equal(first.anchor, 1000)
@@ -976,8 +1045,32 @@ test('progress snapshots use the 10 minute bucket and stay compact', () => {
 
   const second = client.progressEntryOf(client.deriveTurnView(entries, 1210000), settings, t, entries)
   assert.equal(second.bucket, 2)
-  assert.equal(second.silenceMs, 1200000)
+  assert.equal(second.silenceMs, 1209000)
   assert.equal(second.windowMs, 600000)
+})
+
+test('progress uses the stored anchor when the turn start fell out of the event window', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+  const client = loaded.factory((id) => {
+    if (id === 'react') return { createElement() {}, useState() {}, useEffect() {}, useRef() {}, useLayoutEffect() {} }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+  const entries = [
+    { type: 'event', event: { type: 'tool/call', seq: 1, time: 990020, data: { turn: 45, step: 1, callId: 'c1', name: 'bash', arguments: '{"command":"ls"}' } } },
+  ]
+  const view = client.deriveTurnView(entries, 1500000)
+  assert.equal(view.turnStartKnown, false)
+  const historyEntry = { turn: 45, anchor: 900000, turnStartedAt: 900000, at: 900000 }
+  const entry = client.progressEntryOf(view, { stallMs: 600000 }, (key) => key, entries, 'zh', { historyEntry })
+  assert.equal(entry.anchor, 900000)
+  assert.equal(entry.turnStartedAt, 900000)
+  assert.equal(entry.windowFromMs, 900000)
+  assert.equal(entry.windowToMs, 1500000)
+  assert.equal(entry.silenceMs, 600000)
 })
 
 test('progress records only right after a bucket boundary, never twice in a row', () => {
@@ -1162,13 +1255,16 @@ test('running line shows the latest stored progress summary from Session review'
   const items = [
     { kind: 'summary', turn: 4, at: at - 4 * 3600000, summary: '旧的摘要' },
     { kind: 'progress', turn: 4, at: at - 600000, bucket: 1, summary: '批量数量输入正抽成共用组件，专业评分卡接入全量模式。' },
-    { kind: 'progress', turn: 4, at: at, bucket: 2, summary: '前端检查待跟进；图床和分析卡在同步替换。' },
+    { kind: 'progress', turn: 4, at: at, bucket: 2, anchor: at - 600000, turnStartedAt: at - 1200000, windowFromMs: at - 600000, windowToMs: at, summary: '前端检查待跟进；图床和分析卡在同步替换。' },
     { kind: 'progress', turn: 3, at: at + 60000, bucket: 1, summary: '上一轮的进度，不该串到这一轮。' },
     { kind: 'progress', turn: 4, at: at + 600000, bucket: 1, jobId: 'bash-1', summary: '后台任务还在跑，不属于这一轮的进展。' },
   ]
   const note = client.latestProgressNote(items, 4)
   assert.equal(note.turn, 4)
   assert.equal(note.text, '前端检查待跟进；图床和分析卡在同步替换。')
+  assert.equal(note.anchor, at - 600000)
+  assert.equal(note.turnStartedAt, at - 1200000)
+  assert.equal(note.windowFromMs, at - 600000)
   // 本轮没写过进度、或只有后台任务进度时不拿别的轮凑数。
   assert.equal(client.latestProgressNote(items, 5), null)
   assert.equal(client.latestProgressNote([{ kind: 'summary', turn: 4, at: at, summary: '只有摘要' }], 4), null)
@@ -1341,6 +1437,10 @@ test('background jobs surface their latest output and record progress', () => {
   assert.equal(entry.jobGoal, goal)
   assert.equal(entry.digest.jobs[0].name, 'bash 任务')
   assert.equal(entry.digest.jobs[0].tail, '已扫完第 2 批，共命中 120 条\n第 3 批扫描中')
+  // 任务从第 45 轮开始、当前已经到第 50 轮：条目仍挂任务起点轮次和起点时间。
+  const originEntry = client.jobProgressEntryOf(jobs, { turn: 50, startedAt: 1200000, running: false }, { stallMs: 600000 }, t, 'zh', now, goal, 45, 990000)
+  assert.equal(originEntry.turn, 45)
+  assert.equal(originEntry.turnStartedAt, 990000)
   assert.equal(client.jobProgressEntryOf([], view, { stallMs: 600000 }, t, 'zh', now), null)
   assert.equal(client.jobProgressEntryOf(jobs, { turn: 0 }, { stallMs: 600000 }, t, 'zh', now), null)
 
@@ -1699,7 +1799,7 @@ test('turn line shows a long busy turn that has no reply, and hides once replied
     let calls = 0
     // 组件里的 useState 顺序：entries / tick / summary / dismissedTurn / waitedTurn /
     // jobsSnapshot / progressNote / noteRevision / expandedTurn。
-    const values = [entries, 0, null, 0, 0, null, note || null, 0, 0, expandedTurn || 0]
+    const values = [entries, 0, null, 0, 0, null, note || null, 0, 0, 0, expandedTurn || 0]
     const react = {
       createElement(type, props, ...children) { return { type, props: props || {}, children } },
       useState(initial) {
@@ -1945,7 +2045,7 @@ test('completed turn line expands into the recap reply instead of the request', 
       createElement(type, props, ...children) { return { type, props: props || {}, children } },
       useState(initial) {
         calls += 1
-        const values = [entries, 0, summaryState, 0, 0, null, null, 0, 0, expandedTurn]
+        const values = [entries, 0, summaryState, 0, 0, null, null, 0, 0, 0, expandedTurn]
         return [calls <= values.length ? values[calls - 1] : initial, (value) => { pressed.push(value) }]
       },
       useEffect() {},
@@ -2372,8 +2472,111 @@ test('log tab renders its toolbar, hint and empty state before any fetch resolve
   assert.equal(typeof toolbarParts[1].props.onClick, 'function')
   assert.equal(typeof toolbarParts[2].props.onClick, 'function')
   assert.ok(parts[1].props.className.includes('wdxp-note'))
-  // 初始是「正在读取…」，不是空白。
-  assert.equal(parts[2].children[0], '正在读取…')
+  // 初始是「正在读取…」，不是空白；用量/结构卡片在列表之前，按 key 找。
+  const loading = parts.find((part) => part && part.props && part.props.key === 'loading')
+  assert.ok(loading)
+  assert.equal(loading.children[0], '正在读取…')
+
+  // 没有会话时不给清空按钮：用占位 spacer 保住刷新按钮的位置，
+  // 避免空 sessionId 变成「清空全部会话」。
+  const emptySection = client.TraceSection({ sessionId: '', t })
+  const emptyToolbar = emptySection.children[0][0]
+  const emptyParts = emptyToolbar.children[0]
+  assert.equal(emptyParts.length, 3)
+  assert.equal(emptyParts[1].props.className, 'wdxl-spacer')
+  assert.equal(emptyParts[1].props.onClick, undefined)
+  assert.equal(typeof emptyParts[2].props.onClick, 'function')
+})
+
+test('log tab renders per-model usage stats and the request structure toggle', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+
+  const stats = {
+    main: {
+      provider: 'p', model: 'strong', calls: 2, usageCalls: 2, errors: 0,
+      inputTokens: 1234, outputTokens: 567, cacheReadTokens: 900, cacheWriteTokens: 100,
+      reasoningTokens: 0, durationMs: 0, avgTtftMs: 850, tokensPerSecond: 42.5, lastAt: 1,
+    },
+    advisor: {
+      provider: 'p', model: 'strong', calls: 1, usageCalls: 1, errors: 0,
+      inputTokens: 80, outputTokens: 5, cacheReadTokens: 20, cacheWriteTokens: 0,
+      reasoningTokens: 0, durationMs: 0, avgTtftMs: 400, tokensPerSecond: 20, lastAt: 2,
+    },
+    summary: {
+      provider: 'p', model: 'cheap', calls: 1, usageCalls: 1, errors: 0,
+      inputTokens: 900, outputTokens: 12, cacheReadTokens: 50, cacheWriteTokens: 0,
+      reasoningTokens: 0, durationMs: 0, avgTtftMs: 300, tokensPerSecond: 30, lastAt: 3,
+    },
+    input: {
+      main: {
+        kind: 'main', provider: 'p', model: 'strong', systemChars: 100, systemMessages: 1,
+        messageCount: 2, messages: [
+          { index: 0, role: 'system', chars: 100, blocks: { text: 1 }, tools: '', preview: 'system prompt' },
+          { index: 1, role: 'user', chars: 5, blocks: { text: 1 }, tools: '', preview: 'hello' },
+        ],
+        omitted: 0, roles: { system: 1, user: 1 }, totalChars: 105, attachments: 0,
+        tools: { count: 1, names: ['bash'], omitted: 0, chars: 30 },
+        toolHistory: { tools: 0, updates: 0 },
+        params: { temperature: 0.2, maxTokens: 100, reasoningEffort: '', stop: 0 },
+      },
+      advisor: null,
+      summary: null,
+    },
+    updatedAt: 3,
+  }
+  let calls = 0
+  let structureOpen = false
+  const react = {
+    createElement(type, props, ...children) { return { type, props: props || {}, children } },
+    useState(initial) {
+      calls += 1
+      if (calls === 1) return [{ status: 'ready', items: [], error: '', stats: stats }, () => {}]
+      if (calls === 2) return [null, () => {}]
+      if (calls === 3) return ['', () => {}]
+      if (calls === 4) return [{}, () => {}]
+      if (calls === 5) return [structureOpen, () => {}]
+      return [initial, () => {}]
+    },
+    useEffect() {},
+    useRef(value) { return { current: value } },
+    useLayoutEffect() {},
+  }
+  const client = loaded.factory((id) => {
+    if (id === 'react') return react
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+
+  calls = 0
+  structureOpen = false
+  const section = client.TraceSection({ sessionId: 's1', t: (key) => key })
+  const json = JSON.stringify(section)
+  assert.match(json, /主力模型/)
+  assert.match(json, /顾问模型/)
+  assert.match(json, /摘要\/进度模型/)
+  assert.match(json, /p\/strong/)
+  assert.match(json, /p\/cheap/)
+  assert.match(json, /TTFT/)
+  assert.match(json, /缓存读/)
+  assert.match(json, /900/)
+  assert.match(json, /1\.2k/)
+  assert.match(json, /567/)
+  assert.match(json, /0\.8 s/)
+  assert.match(json, /0\.3 s/)
+  assert.match(json, /42\.5/)
+  assert.match(json, /输入结构（最近一次）/)
+
+  // 展开输入结构：能看到消息预览、工具和参数。
+  calls = 0
+  structureOpen = true
+  const expanded = JSON.stringify(client.TraceSection({ sessionId: 's1', t: (key) => key }))
+  assert.match(expanded, /hello/)
+  assert.match(expanded, /系统 100 字/)
+  assert.match(expanded, /工具：bash/)
+  assert.match(expanded, /温度 0\.2/)
 })
 
 test('a Host fallback progress entry names its source in the panel', () => {
@@ -2470,6 +2673,63 @@ test('advisor entries fold to one line and expand to the full advice', () => {
   assert.doesNotMatch(expandedJson, /wdxp-rowTextClamp/)
   assert.match(expandedJson, /advisor-model/)
   assert.match(expandedJson, /共 3 行/)
+})
+
+test('repeated review advice folds to one row and expands to the repeat detail', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+
+  const advice = '同一建议：先核对断言。'
+  const items = [
+    {
+      sessionId: 's1', seq: 8, kind: 'advisor', turn: 1, step: 21, steps: 10, at: 1700000008000,
+      summary: advice, provider: 'p', model: 'm', modelName: 'advisor-model', durationMs: 4000,
+    },
+    {
+      sessionId: 's1', seq: 7, kind: 'advisor', turn: 1, step: 11, steps: 10, at: 1700000007000,
+      summary: advice, provider: 'p', model: 'm', modelName: 'advisor-model', durationMs: 4000,
+    },
+  ]
+  let calls = 0
+  let openKey = null
+  const react = {
+    createElement(type, props, ...children) { return { type, props: props || {}, children } },
+    useState(initial) {
+      calls += 1
+      if (calls === 1) return [{ status: 'ready', items: items }, () => {}]
+      if (calls === 2) return [['review'], () => {}]
+      if (calls === 3) return ['desc', () => {}]
+      if (calls === 4) return [openKey, () => {}]
+      return [initial, () => {}]
+    },
+    useEffect() {},
+    useRef(value) { return { current: value } },
+    useLayoutEffect() {},
+  }
+  const client = loaded.factory((id) => {
+    if (id === 'react') return react
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+
+  // 收起：两条相同建议只画一行，行上带 ×2。
+  calls = 0
+  openKey = null
+  const folded = client.RecapHistorySection({ sessionId: 's1', t: (key) => key, running: false, currentTurn: 1 })
+  const foldedJson = JSON.stringify(folded)
+  assert.match(foldedJson, /×2/)
+  // 建议文本只出现一次（title + 行内正文各一次），不是两条。
+  assert.equal((foldedJson.match(new RegExp(advice, 'g')) || []).length, 2)
+
+  // 展开：详情里写明重复次数和步数范围。
+  calls = 0
+  openKey = 'a:8:1:21'
+  const expanded = client.RecapHistorySection({ sessionId: 's1', t: (key) => key, running: false, currentTurn: 1 })
+  const expandedJson = JSON.stringify(expanded)
+  assert.match(expandedJson, /重复/)
+  assert.match(expandedJson, /2 次 · 第 11–21 步/)
 })
 
 test('recap history marks a next-step turn as pending', () => {
@@ -2697,10 +2957,27 @@ test('progress digest keeps only the current interval idea and strips command pa
   }, t), '1–20 分')
 })
 
+test('host progress hydrates the current turn after a mid-turn plugin reload', async () => {
+  const host = createHostContext(undefined, { sessionId: 'progress-hydrate' })
+  const T0 = 1_800_000_000_000
+  const start = { type: 'turn/start', seq: 1, time: T0, data: { turn: 1 } }
+  const call = { type: 'tool/call', seq: 2, time: T0 + 1000, data: { callId: 'c1', name: 'bash', arguments: '{"command":"ls"}', turn: 1, step: 1 } }
+  const end = { type: 'turn/end', seq: 3, time: T0 + 600000, data: { turn: 1, reason: { kind: 'completed' } } }
+  host.session.snapshotEvents = () => [start, call, end]
+  apply(host.ctx, recapConfig())
+  host.call('session/event', host.session, end)
+  const list = await host.route(RECAPS_PATH).fetch(request({ sessionId: 'progress-hydrate' }, RECAPS_PATH))
+  const items = (await list.json()).data.items
+  assert.equal(items.length, 1, 'the hydrated state flushes the full bucket at turn/end')
+  assert.equal(items[0].kind, 'progress')
+  assert.equal(items[0].host, true)
+  assert.equal(items[0].turn, 1)
+})
+
 test('the Host fallback writes a progress entry through apply with no client around', (t) => {
   const T0 = 1_800_000_000_000
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: T0 })
-  const host = createHostContext()
+  const host = createHostContext(undefined, { sessionId: 'session-host-fallback' })
   apply(host.ctx, {})
   const session = host.session
   // 客户端一条都不写：只有 session/event。
@@ -2713,7 +2990,7 @@ test('the Host fallback writes a progress entry through apply with no client aro
   const file = join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json')
   const saved = JSON.parse(readFileSync(file, 'utf8'))
   // 同一个文件里还有别的用例写的客户端进度，这里只认 Host 补记的那条。
-  const entries = saved.entries.filter((item) => item.sessionId === 'session-1' && item.kind === 'progress' && item.host === true)
+  const entries = saved.entries.filter((item) => item.sessionId === 'session-host-fallback' && item.kind === 'progress' && item.host === true)
   assert.equal(entries.length, 1)
   assert.equal(entries[0].bucket, 1)
   assert.equal(entries[0].host, true)

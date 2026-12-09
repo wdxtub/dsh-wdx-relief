@@ -46,6 +46,8 @@ export function createTrace({ limit, now = () => Date.now() } = {}) {
       at: now(),
       kind,
       event,
+      // 顾问审阅「没有意见」：面板把连续多次折成一组，靠这个标记识别。
+      noConcerns: source.noConcerns === true,
       sessionId: typeof source.sessionId === 'string' ? source.sessionId : '',
       turn: positiveInt(source.turn),
       step: positiveInt(source.step),

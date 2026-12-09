@@ -1,7 +1,7 @@
 /**
  * dsh-wdx-relief — Host 入口。
  *
- * 九件事：
+ * 十件事：
  * 1. 注册认证路由 `POST /api/wdx-relief/predict`，按会话日志生成「下一句输入」；
  * 2. 注册认证路由 `POST /api/wdx-relief/recap`，按最近一轮生成「现在到哪」；
  * 3. 注册认证路由 `POST /api/wdx-relief/recaps` 读取某会话生成过的回顾历史；
@@ -13,7 +13,9 @@
  * 8. 顾问模式：主模型每走 N 步，顾问模型只读一次对话快照并给一段短建议，
  *    建议作为运行时上下文写进会话，下一步主模型就能读到；
  * 9. 注册 `POST /api/wdx-relief/trace`：摘要、进度、顾问审阅每次触发 / 跳过 / 失败
- *    都记一条，供右侧面板的「日志」Tab 排查「为什么没出现」。
+ *    都记一条，供右侧面板的「日志」Tab 排查「为什么没出现」；
+ * 10. 注册 `wdx-relief:potato-sister` system prompt section：土豆姐模式打开时注入
+ *    经验主义、根因优先、先复述目标、拔高目标这几类工作要求。
  *
  * 预测、回顾、进度摘要和旁问都走 ctx.llm，不写 session log、不触发 agent loop；
  * 回顾的模型调用直接从服务流式读取，不 append 消息、不注入上下文，
@@ -45,7 +47,9 @@ import { buildRecap, countUserTurns, createRecapService } from './src/recap.js'
 import { createRecapHistory } from './src/recapHistory.js'
 import { createProgressWatch, WATCH_TICK_MS } from './src/progressWatch.js'
 import { createTrace } from './src/trace.js'
+import { advisorContextOf, createLlmStats, summarizeRequest, traceContextOf } from './src/llmStats.js'
 import { installToolCallRepair } from './src/toolCallRepair.js'
+import { buildPotatoSisterPrompt } from './src/potatoSister.js'
 import { STYLE_VALUES, VERBOSITY_VALUES, buildStylePrompt } from './src/style.js'
 
 export const name = 'wdx-relief'
@@ -89,7 +93,7 @@ export const Config = Schema.object({
   advisor: Schema.boolean()
     .default(false)
     .volatile()
-    .description('顾问模式（Beta）：主模型干活，更强的顾问模型每走 N 步只读审阅一次并给建议；建议会进入主模型上下文'),
+    .description('顾问模式（Beta）的默认开关：主模型干活，更强的顾问模型每走 N 步只读审阅一次并给建议；每条会话可以单独开关'),
   advisorMode: Schema.union(ADVISOR_MODES)
     .default('periodic')
     .volatile()
@@ -98,6 +102,14 @@ export const Config = Schema.object({
     .default(DEFAULT_ADVISOR_INTERVAL)
     .volatile()
     .description('主模型每走多少步顾问审阅一次（1–100，默认 10）'),
+  advisorProvider: Schema.string()
+    .default('')
+    .volatile()
+    .description('顾问模型的默认提供方；每条会话可以单独覆盖，会话选择存在本地偏好里'),
+  advisorModel: Schema.string()
+    .default('')
+    .volatile()
+    .description('顾问模型的默认 id；每条会话可以单独覆盖，会话选择存在本地偏好里'),
   pendingTurns: Schema.number()
     .default(3)
     .volatile()
@@ -143,6 +155,10 @@ export const Config = Schema.object({
     .default(true)
     .volatile()
     .description('默认用 ELI5 的方式说话：说人话、少术语，用户要求时再深入讲解'),
+  potatoSister: Schema.boolean()
+    .default(true)
+    .volatile()
+    .description('土豆姐模式：先证据后结论、先复述目标、修根因/理顺结构、用夸张的高标准逼出更彻底的解法（默认开启）'),
   style: Schema.union(STYLE_VALUES)
     .volatile()
     .description('回复风格：default / professional / friendly / blunt / follow'),
@@ -179,6 +195,9 @@ export const Config = Schema.object({
 
 /** 回复风格段落在 system prompt 中的顺序：放在部署 persona 之后。 */
 export const STYLE_SECTION_ORDER = 10300
+
+/** 土豆姐模式紧跟回复风格之后：它约束怎么做事，比表达偏好更靠后。 */
+export const POTATO_SISTER_SECTION_ORDER = STYLE_SECTION_ORDER + 10
 
 function jsonResponse(status, payload) {
   const body = JSON.stringify(payload)
@@ -334,6 +353,8 @@ export function apply(ctx, config) {
     log,
     turnAtSeq,
   })
+  // 插件卸载后，旧实例的 Host 兜底/摘要回调可能还在飞；别再让它落盘。
+  ctx.effect(() => () => recapHistory.dispose(), 'wdx-relief: dispose recap history')
 
   const advisorPrefs = createAdvisorPrefs({
     file: join(dshHome, 'wdx-relief', 'advisor.json'),
@@ -341,20 +362,96 @@ export function apply(ctx, config) {
   })
 
   /**
-   * 顾问模式当前生效的设置。每次调用现读 volatile Config + 本地模型偏好，
-   * 设置页和模型选择器改完立即生效，不用重启。
+   * 某条会话当前生效的顾问设置（sessionId 为空时是默认值）。
+   *
+   * 优先级：会话显式覆盖 > 默认选择（advisor.json defaults，若设置过）> 插件 Config。
+   * 会话覆盖里只有显式存在的字段才算数——「没单独设过」和「明确不用顾问」
+   * 是两种状态，不能混。每次调用现读，改完立即生效。
    */
-  const advisorSettings = () => {
-    const local = advisorPrefs.get()
+  const advisorSettings = (sessionId = '') => {
+    const defaults = advisorPrefs.defaults()
+    const defaultsKnown = advisorPrefs.defaultsKnown()
+    // 只拨过默认开关、没选过模型时，默认选择仍回到插件 Config；否则一次开关
+    // 就会把 Config 里配好的默认模型永久遮住。
+    const selectionKnown = advisorPrefs.selectionKnown()
+    const override = typeof sessionId === 'string' && sessionId !== '' ? advisorPrefs.session(sessionId) : null
+    const overrideHasSelection = override !== null
+      && (Object.prototype.hasOwnProperty.call(override, 'provider') || Object.prototype.hasOwnProperty.call(override, 'model'))
     const mode = readVolatile(config, 'advisorMode')
-    const localEnabled = local && typeof local.enabled === 'boolean' ? local.enabled : null
+    let provider = ''
+    let model = ''
+    if (overrideHasSelection) {
+      provider = override.provider
+      model = override.model
+    } else if (defaultsKnown && selectionKnown) {
+      provider = defaults.provider
+      model = defaults.model
+    } else {
+      provider = readVolatile(config, 'advisorProvider') || ''
+      model = readVolatile(config, 'advisorModel') || ''
+    }
+    const overrideEnabled = override !== null && typeof override.enabled === 'boolean'
+    const defaultEnabled = defaultsKnown && typeof defaults.enabled === 'boolean'
     return {
-      // 本地开关优先：设置页按一下就写盘生效，不依赖表单保存；没写过才看 Config。
-      enabled: localEnabled !== null ? localEnabled : readVolatile(config, 'advisor') === true,
+      enabled: overrideEnabled
+        ? override.enabled
+        : (defaultEnabled ? defaults.enabled : readVolatile(config, 'advisor') === true),
       mode: ADVISOR_MODES.includes(mode) ? mode : 'periodic',
       interval: clampAdvisorInterval(readVolatile(config, 'advisorInterval')),
-      provider: local ? local.provider : '',
-      model: local ? local.model : '',
+      provider,
+      model,
+    }
+  }
+
+  const ADVISOR_CONFIG_ID = 'wdx-relief'
+  const ADVISOR_CONFIG_ENTRY = 'dsh-wdx-relief'
+  let advisorConfigWarned = false
+  /**
+   * 把**默认**顾问选择写回插件 Config（`configEditor` 只改 volatile 字段，
+   * 原地生效，不重启插件）。会话级的开关/模型只写本地 `advisor.json` 的会话覆盖，
+   * 不经过 Config；否则 A 会话的选择会串到 B。Config 是未单独设置的会话的兜底。
+   * 编辑器不可用或写入失败只记日志，不影响本地即时生效。
+   */
+  async function persistAdvisorConfig(patch) {
+    const editor = ctx.get('configEditor')
+    if (!editor || typeof editor.edit !== 'function' || typeof editor.entries !== 'function') {
+      if (!advisorConfigWarned) {
+        advisorConfigWarned = true
+        log('configEditor 不可用；顾问设置只写本地 advisor.json')
+      }
+      return false
+    }
+    let entry = null
+    try {
+      // 先按 profile 行 id（bundle patch 固定的 wdx-relief）找，找不到再按包名找；
+      // 行 id 不随安装路径/别名变化。
+      const rows = editor.entries()
+      entry = rows.find((item) => item && item.options && item.options.id === ADVISOR_CONFIG_ID)
+        ?? rows.find((item) => item && item.options && item.options.name === ADVISOR_CONFIG_ENTRY)
+        ?? null
+    } catch (error) {
+      log('advisor config entry lookup failed', error)
+      return false
+    }
+    if (entry === null) {
+      if (!advisorConfigWarned) {
+        advisorConfigWarned = true
+        log('顾问配置行不在 configEditor 的可编辑列表里；顾问设置只写本地 advisor.json')
+      }
+      return false
+    }
+    try {
+      await editor.edit(entry, (current) => {
+        const next = { ...(current !== null && typeof current === 'object' ? current : {}) }
+        if (typeof patch.enabled === 'boolean') next.advisor = patch.enabled
+        if (typeof patch.provider === 'string') next.advisorProvider = patch.provider
+        if (typeof patch.model === 'string') next.advisorModel = patch.model
+        return next
+      })
+      return true
+    } catch (error) {
+      log('advisor config write failed', error)
+      return false
     }
   }
 
@@ -389,6 +486,7 @@ export function apply(ctx, config) {
   // 「日志」Tab 的记录：摘要、进度、顾问审阅每次触发 / 跳过 / 失败都留一条，
   // 纯内存环形缓冲，面板按会话读。
   const trace = createTrace()
+  const llmStats = createLlmStats()
   const recordTrace = (entry) => {
     try {
       return trace.record(entry)
@@ -408,6 +506,102 @@ export function apply(ctx, config) {
   }
 
   /**
+   * 统计三类调用：agent loop 的主力请求、顾问审阅、摘要/进度。
+   * 主力请求由 agent loop 组装：带 sessionId 和 toolHistory，顶层没有 system；
+   * 摘要/进度由 `src/recap.js` 在调用前用 `markTraceCall` 标过（WeakMap）；
+   * 标题、压缩、预测、旁问和顾问自己的请求不计。
+   */
+  function statsTargetOf(options) {
+    if (options === null || typeof options !== 'object') return null
+    const trace = traceContextOf(options)
+    if (trace !== null && trace.sessionId !== '') return { kind: 'summary', sessionId: trace.sessionId }
+    const advisor = advisorContextOf(options)
+    if (advisor !== null && advisor.sessionId !== '') return { kind: 'advisor', sessionId: advisor.sessionId }
+    if (typeof options.sessionId !== 'string' || options.sessionId === '') return null
+    if (options.system !== undefined || options.toolHistory === undefined) return null
+    return { kind: 'main', sessionId: options.sessionId }
+  }
+
+  /** 第一个真正的输出 token（正文 / 推理 / 工具调用都算）。 */
+  function isFirstTokenChunk(chunk) {
+    if (chunk === null || typeof chunk !== 'object') return false
+    if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
+      return typeof chunk.text === 'string' && chunk.text !== ''
+    }
+    if (chunk.type === 'tool-call-delta') {
+      return (typeof chunk.argumentsDelta === 'string' && chunk.argumentsDelta !== '')
+        || typeof chunk.name === 'string'
+    }
+    return false
+  }
+
+  function mergeUsage(current, next) {
+    if (next === null || typeof next !== 'object') return current
+    const base = current ?? {}
+    const merged = { ...base }
+    for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
+      if (typeof next[key] === 'number' && Number.isFinite(next[key])) merged[key] = next[key]
+    }
+    return merged
+  }
+
+  // 日志 Tab 的模型用量：包住 llm/stream，按 chunk 时间算首 token和 tok/s，
+  // 从 usage chunk 记 token；请求结构只摘要，不保存全文。
+  ctx.effect(() => ctx.on('llm/stream', function (options, next) {
+    const target = statsTargetOf(options)
+    if (target === null) return next()
+    const startedAt = Date.now()
+    let firstTokenAt = 0
+    let endedAt = startedAt
+    let usage = null
+    let error = null
+    let structure = null
+    try {
+      structure = summarizeRequest(options, target.kind)
+    } catch (failure) {
+      log('llm stats structure failed', failure)
+    }
+    const stream = (async function* () {
+      try {
+        for await (const chunk of next()) {
+          endedAt = Date.now()
+          if (firstTokenAt === 0 && isFirstTokenChunk(chunk)) firstTokenAt = endedAt
+          if (chunk !== null && chunk.type === 'usage' && chunk.usage !== undefined) usage = mergeUsage(usage, chunk.usage)
+          if (chunk !== null && chunk.type === 'finish' && chunk.reason !== undefined) {
+            const kind = chunk.reason && chunk.reason.kind
+            if (kind === 'error' || kind === 'aborted') {
+              const failure = chunk.reason.failure
+              error = failure && typeof failure.message === 'string' ? failure.message : kind
+            }
+          }
+          yield chunk
+        }
+      } catch (failure) {
+        error = failure && typeof failure.message === 'string' ? failure.message : String(failure)
+        throw failure
+      } finally {
+        try {
+          llmStats.record({
+            sessionId: target.sessionId,
+            kind: target.kind,
+            provider: typeof options.provider === 'string' ? options.provider : '',
+            model: typeof options.model === 'string' ? options.model : '',
+            startedAt,
+            endedAt,
+            firstTokenAt,
+            usage,
+            error,
+            structure,
+          })
+        } catch (failure) {
+          log('llm stats record failed', failure)
+        }
+      }
+    })()
+    return stream
+  }), 'wdx-relief: model usage stats')
+
+  /**
    * 把一次摘要结果记进「日志」：结论（写成了 / 跳过 / 模型失败）+ 模型 + 正文开头。
    * 面板上「摘要没出现」时，看这条就知道是没触发、还是触发后被跳过了。
    */
@@ -423,10 +617,11 @@ export function apply(ctx, config) {
     else if (skipped === 'cooldown') details.push('冷却中，沿用上一条')
     else if (cached) details.push('命中缓存（没有重复调模型）')
     if (degraded) details.push('模型不可用，已用本地兜底')
-    else if (result && typeof result.model === 'string' && result.model !== '') details.push(result.model)
     recordTrace({
       kind: 'recap',
-      event: disabled || skipped !== '' || cached ? 'skip' : 'done',
+      // 模型失败退回本地拼接时，日志不能还显示「完成」；这是用户排查
+      // 「为什么摘要像命令流水」的唯一入口。
+      event: disabled || skipped !== '' || cached ? 'skip' : (degraded ? 'error' : 'done'),
       sessionId,
       turn,
       text: summary === '' ? '这一轮没有写出摘要' : summary,
@@ -435,11 +630,15 @@ export function apply(ctx, config) {
     })
   }
 
+  // 客户端在 /progress 里带当前 UI 语言；Host 兜底记在页面隐藏之后，沿用
+  // 这条会话最后一次看到的语言（没有就 zh），避免英文界面里混进中文摘要。
+  const progressLangs = new Map()
   const progressWatch = createProgressWatch({
     history: recapHistory,
     config,
     log,
     trace: (item) => recordTrace({ ...item, kind: 'progress' }),
+    langForSession: (sessionId) => progressLangs.get(sessionId) || 'zh',
   })
 
   const recapService = createRecapService({
@@ -458,21 +657,31 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.on('session/event', (session, event) => {
     try {
       if (!event || event.type !== 'turn/end') return
-      if (readVolatile(config, 'recap') === false) return
       const sessionId = session && typeof session.id === 'string' ? session.id : ''
       if (sessionId === '') return
+      // 一轮结束，顾问的守卫/关注点不再跨轮；顺手把 per-session 状态删掉，
+      // 避免 advisorStates 随会话数一直长。
+      advisorStates.delete(sessionId)
+      if (readVolatile(config, 'recap') === false) return
       const header = session.header
       // 子会话的每一轮都补摘要只会刷屏，也不在用户看的会话列表里。
       if (header && header.origin === 'subagent') return
-      const messages = session.deriveMessages()
+      let messages
+      try {
+        messages = session.deriveMessages()
+      } catch (error) {
+        // 一条会话的派生失败不能让整个 turn/end 监听器抛出去。
+        log('[wdx-relief] host recap fallback derive failed', error)
+        return
+      }
       const eventTurn = event && event.data && Number.isInteger(event.data.turn) && event.data.turn >= 1 ? event.data.turn : 0
       // 上下文压缩后 deriveMessages 会变短，countUserTurns 会突然变小；优先用 turn/end
       // 事件自带的轮次，保证摘要和进度条目落在同一个轮次组里。
       const turn = eventTurn > 0 ? eventTurn : countUserTurns(messages)
       const recap = buildRecap(messages)
       if (turn < 1 || recap === null) return
-      recapService.recapCaptured(sessionId, { turn, recap }).then((result) => {
-        recordRecapTrace('Host 兜底（面板不在前台）', sessionId, turn, result)
+      recapService.recapCaptured(sessionId, { turn, recap, turnSource: eventTurn > 0 ? 'event' : 'count' }).then((result) => {
+        recordRecapTrace('Host 兜底（turn/end 快照）', sessionId, turn, result)
       }).catch((error) => {
         log('host recap fallback failed', error)
         recordTrace({
@@ -489,9 +698,52 @@ export function apply(ctx, config) {
     }
   }), 'wdx-relief: host recap fallback')
 
-  // 进度兜底的原始输入：会话事件已经是 Host 侧现成的，不需要客户端在场。
+  // 插件可能在 turn 中途重载：第一次看到的不是 turn/start 时，从会话日志
+  // 回放「最近一个 turn/start 到现在」，把观察状态补出来；只回放当前轮，
+  // 避免把过去的 turn/end 也补写成新条目。
+  const progressHydrated = new Set()
+  const sameHostEvent = (left, right) => {
+    if (!left || !right) return false
+    if (typeof left.seq === 'number' && typeof right.seq === 'number') return left.seq === right.seq
+    return left.type === right.type && Number(left.time) === Number(right.time)
+  }
+  const hydrateProgress = (session, event) => {
+    if (typeof session.snapshotEvents !== 'function') return null
+    let snapshot
+    try {
+      snapshot = session.snapshotEvents()
+    } catch (error) {
+      log('host progress hydrate snapshot failed', error)
+      return null
+    }
+    if (!Array.isArray(snapshot) || snapshot.length === 0) return null
+    let start = -1
+    for (let index = snapshot.length - 1; index >= 0; index -= 1) {
+      if (snapshot[index] && snapshot[index].type === 'turn/start') { start = index; break }
+    }
+    if (start === -1) return null
+    let included = false
+    for (let index = start; index < snapshot.length; index += 1) {
+      const item = snapshot[index]
+      if (item === null || typeof item !== 'object') continue
+      if (sameHostEvent(item, event)) included = true
+      progressWatch.observe(session, item)
+    }
+    return included
+  }
   ctx.effect(() => ctx.on('session/event', (session, event) => {
-    progressWatch.observe(session, event)
+    const id = session && typeof session.id === 'string' ? session.id : ''
+    let alreadyObserved = false
+    if (id !== '' && !progressHydrated.has(id) && event && event.type !== 'turn/start') {
+      const included = hydrateProgress(session, event)
+      if (included !== null) {
+        progressHydrated.add(id)
+        // 快照已经包含当前事件时，回放里已经处理过它，不能再 observe 一次。
+        alreadyObserved = included === true
+      }
+    }
+    if (!alreadyObserved) progressWatch.observe(session, event)
+    if (id !== '') progressHydrated.add(id)
   }), 'wdx-relief: host progress fallback')
 
   // 每 30 秒扫一次：只给「这一档有活动、客户端过了让出期还没写」的窗口补本地进度。
@@ -579,24 +831,95 @@ export function apply(ctx, config) {
   const advisorModelName = (provider, model) => advisorCatalog.names.get(`${provider}\u0000${model}`) || ''
 
   /**
-   * 顾问模型路由：目录 + 当前选择；`set` 立即写本地偏好并生效，
-   * `reset` 清空选择（等同选择浮层里的「不用顾问」）。
+   * 顾问模型路由：目录 + 当前选择 + 开关。
+   *
+   * 请求带 sessionId 时，`set` / `enable` / `reset` 只改这条会话的覆盖；
+   * 不带 sessionId（还没打开会话 / 明确改默认）时才改 defaults 并同步插件 Config。
+   * `set` 选空模型表示「不用顾问」，同时把这条会话的开关关掉。
    *
    * 目录按「主模型」过滤：和主模型相同的模型、以及主模型已经是 DeepSeek 时的
    * 其它 DeepSeek 模型都不列进候选——同一模型审阅同一模型没有新视角，只是多一次
    * 调用和等待。已选模型仍按完整目录解析（返回 selected），不会因为过滤而丢掉。
-   * 主模型取这条会话当前的模型；没有会话（设置页）时退回默认模型。
+   * 主模型取这条会话当前的模型；没有会话时退回默认模型。
    */
   const advisorPayload = async (body, sessionId) => {
     const action = body && typeof body.action === 'string' ? body.action : 'catalog'
+    const targetSession = typeof sessionId === 'string' ? sessionId : ''
+    let persisted = true
+    /**
+     * 「恢复默认」只挂在模型选择上，所以这里只认**选择**覆盖；只有开关覆盖
+     * 的会话不该在模型行出现恢复按钮——点了会连开关一起删掉，反而把顾问打开。
+     */
+    const overriddenOf = (id) => {
+      if (id === '') return advisorPrefs.defaultsKnown()
+      const entry = advisorPrefs.session(id)
+      return entry !== null
+        && (Object.prototype.hasOwnProperty.call(entry, 'provider') || Object.prototype.hasOwnProperty.call(entry, 'model'))
+    }
     if (action === 'set') {
       const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
       const model = typeof body.model === 'string' ? body.model.trim() : ''
-      advisorPrefs.set(provider === '' || model === '' ? { provider: '', model: '' } : { provider, model })
+      persisted = advisorPrefs.setSelection(targetSession, { provider, model }) && persisted
+      // 「不用顾问」是一次明确的关闭，而不只是清空模型：否则设置页开关还显示开着。
+      if (provider === '' || model === '') persisted = advisorPrefs.setEnabled(targetSession, false) && persisted
+      clearAdvisorGuard(targetSession)
+      // 只有默认层才同步 Config；会话选择写进 advisor.json 的会话条目。
+      if (targetSession === '') {
+        const next = advisorSettings('')
+        await persistAdvisorConfig({ enabled: next.enabled, provider: next.provider, model: next.model })
+      }
     } else if (action === 'enable') {
-      if (typeof body.enabled === 'boolean') advisorPrefs.setEnabled(body.enabled)
+      if (typeof body.enabled === 'boolean') {
+        // 默认层第一次开开关时，把当前从 Config 兜底出来的选择种进 defaults，
+        // 否则 defaultsKnown=true 会挡住 Config 兜底，看起来像「开了开关但模型没了」。
+        if (targetSession === '' && !advisorPrefs.selectionKnown()) {
+          const current = advisorSettings('')
+          if (current.provider !== '' && current.model !== '') {
+            persisted = advisorPrefs.setSelection('', { provider: current.provider, model: current.model }) && persisted
+          }
+        }
+        persisted = advisorPrefs.setEnabled(targetSession, body.enabled) && persisted
+        clearAdvisorGuard(targetSession)
+        if (targetSession === '') {
+          const next = advisorSettings('')
+          await persistAdvisorConfig({ enabled: next.enabled, provider: next.provider, model: next.model })
+        }
+      }
     } else if (action === 'reset') {
-      advisorPrefs.clear()
+      persisted = advisorPrefs.clear(targetSession) && persisted
+      clearAdvisorGuard(targetSession)
+      if (targetSession === '') {
+        // 清空默认是明确写空串；不能回读 Config，否则会把刚清掉的值又写回去。
+        await persistAdvisorConfig({ provider: '', model: '' })
+      }
+    }
+    const settings = advisorSettings(targetSession)
+    if (action === 'status') {
+      // 「日志」Tab 每 5 秒轮询一次，只需要开关/间隔/有没有选模型；
+      // 不读模型目录，避免为一个状态行反复调用各 provider 的 listModels。
+      const provider = settings.provider
+      const model = settings.model
+      // 状态行也要能说明「选了但和主模型相同」：否则芯片/日志显示开，实际一次都不审。
+      const main = modelForSession(targetSession)
+      const mainInfo = main
+        ? { provider: main.provider, model: main.model, name: advisorModelName(main.provider, main.model) }
+        : null
+      const sameAsMain = provider !== '' && model !== ''
+        && advisorMatchesMain({ provider, model, name: advisorModelName(provider, model) }, mainInfo)
+      return {
+        groups: [],
+        selected: provider !== '' && model !== ''
+          ? { provider, providerName: provider, model, name: advisorModelLabel(provider, model) || model, sameAsMain }
+          : null,
+        excluded: 0,
+        main: main ? { provider: main.provider, model: main.model } : null,
+        enabled: settings.enabled,
+        mode: settings.mode,
+        interval: settings.interval,
+        saved: provider !== '' && model !== '',
+        overridden: overriddenOf(targetSession),
+        persisted,
+      }
     }
     const allGroups = await readModelGroups()
     rememberAdvisorCatalog(allGroups)
@@ -622,9 +945,8 @@ export function apply(ctx, config) {
         }),
       }))
       .filter((group) => group.models.length > 0)
-    const local = advisorPrefs.get()
-    const provider = local ? local.provider : ''
-    const model = local ? local.model : ''
+    const provider = settings.provider
+    const model = settings.model
     let selected = null
     if (provider !== '' && model !== '') {
       const group = allGroups.find((entry) => entry.id === provider)
@@ -637,7 +959,6 @@ export function apply(ctx, config) {
         sameAsMain: advisorMatchesMain({ provider, model, name: match ? match.name : '' }, mainInfo),
       }
     }
-    const settings = advisorSettings()
     return {
       groups,
       selected,
@@ -646,7 +967,9 @@ export function apply(ctx, config) {
       enabled: settings.enabled,
       mode: settings.mode,
       interval: settings.interval,
-      saved: local !== null,
+      saved: provider !== '' && model !== '',
+      overridden: overriddenOf(targetSession),
+      persisted,
     }
   }
 
@@ -654,6 +977,22 @@ export function apply(ctx, config) {
   // concerns 记「关注点指纹 → 出现次数」，guard 是第 N 次重复建议立起的
   // 重复调用守卫（只拦逐字重复的工具调用，见 tools/pre-execute）。
   const advisorStates = new Map()
+
+  /** 改开关/换模型/恢复默认时，立刻放掉旧的重复调用守卫。 */
+  const clearAdvisorGuard = (sessionId) => {
+    // 默认层的开关/模型改动影响所有会话，不能只清 ''（那不是真实会话 key）。
+    if (typeof sessionId !== 'string' || sessionId === '') {
+      for (const state of advisorStates.values()) {
+        state.guard = null
+        state.concerns = new Map()
+      }
+      return
+    }
+    const state = advisorStates.get(sessionId)
+    if (state === undefined) return
+    state.guard = null
+    state.concerns = new Map()
+  }
 
   /** 工具调用签名：工具名 + 规范化参数。守卫只拦逐字重复，不做语义判断。 */
   const callSignature = (exec) => {
@@ -672,20 +1011,20 @@ export function apply(ctx, config) {
    * 只拦这个会话里逐字重复的调用签名；新 turn、守卫到期或用户新输入
    * 都会让它失效。拦截理由就是顾问的建议原文，主模型能读到为什么。
    * 签名集合由 tools/post-execute 填：守卫立起之前执行过的调用才算「重复」。
+   * 事件是全局派发的，必须按 `exec.agent.id` 找会话，不能拿别的会话的守卫去拦。
    */
   ctx.effect(() => ctx.on('tools/pre-execute', function advisorGuardPreExecute(exec, next) {
     try {
-      for (const [sessionId, state] of advisorStates.entries()) {
-        const guard = state.guard
-        if (!guard) continue
-        if (guard.turn !== state.turn) continue
-        // guard.step 已是 completed steps；当前步数超过有效期就放行。
-        if ((state.lastStep ?? guard.step) >= guard.expiresAtStep) continue
-        const signature = callSignature(exec)
-        if (!guard.signatures.has(signature)) continue
-        return {
-          kind: 'deny',
-          reason: guard.advice,
+      const sessionId = exec && exec.agent && typeof exec.agent.id === 'string' ? exec.agent.id : ''
+      const state = sessionId === '' ? undefined : advisorStates.get(sessionId)
+      const guard = state && state.guard
+      if (guard && guard.turn === state.turn) {
+        // guard.currentStep 由每一步的 pre-step 更新；超过有效期就放行。
+        if ((state.currentStep || 0) < guard.expiresAtStep && guard.signatures.has(callSignature(exec))) {
+          return {
+            kind: 'deny',
+            reason: guard.advice,
+          }
         }
       }
     } catch {
@@ -694,14 +1033,22 @@ export function apply(ctx, config) {
     return next()
   }), 'wdx-relief: advisor repeat-call guard')
 
-  /** 记录实际执行过的调用签名，供守卫判断「逐字重复」。 */
+  /** 记录实际执行过的调用签名，供守卫判断「逐字重复」；只记当前会话自己的。 */
   ctx.effect(() => ctx.on('tools/post-execute', function advisorGuardRecord(exec, result, next) {
     try {
-      for (const state of advisorStates.values()) {
-        const guard = state.guard
-        if (!guard || guard.turn !== state.turn) continue
-        guard.signatures.add(callSignature(exec))
+      const sessionId = exec && exec.agent && typeof exec.agent.id === 'string' ? exec.agent.id : ''
+      const state = sessionId === '' ? undefined : advisorStates.get(sessionId)
+      if (state === undefined) return next()
+      const signature = callSignature(exec)
+      // 本 turn 执行过的签名先存一份：守卫立起时从这里 seed，才拦得住紧接着的第一次重复。
+      if (!(state.executed instanceof Set)) state.executed = new Set()
+      state.executed.add(signature)
+      if (state.executed.size > 200) {
+        const oldest = state.executed.values().next().value
+        if (oldest !== undefined) state.executed.delete(oldest)
       }
+      const guard = state.guard
+      if (guard && guard.turn === state.turn) guard.signatures.add(signature)
     } catch {
       /* degrade: recording failure must not break the call */
     }
@@ -718,16 +1065,33 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.on('agent/pre-step', async function advisorPreStep(payload, next) {
     const decision = await next()
     try {
-      const settings = advisorSettings()
-      if (!settings.enabled || settings.mode !== 'periodic') return decision
+      const advisorSessionId = typeof payload.agent?.id === 'string'
+        ? payload.agent.id
+        : (typeof payload.agent?.session?.id === 'string' ? payload.agent.session.id : '')
+      const settings = advisorSettings(advisorSessionId)
+      // 新的用户/运行时输入：不管顾问此刻开没开，旧的关注点计数和守卫都该失效。
+      // 之前这段放在 enabled 判断之后，关掉顾问后旧守卫会一直拦到 turn 结束。
+      const knownState = advisorSessionId === '' ? undefined : advisorStates.get(advisorSessionId)
+      // 守卫的过期时钟必须每一步都走，不能等「真正进入审阅」才更新：
+      // 主模型切成和顾问相同后走的都是 sameAsMain 早退，守卫会永远停在
+      // 立起它的那一步，逐字重复的调用被无限拦下去。
+      const preStep = Number(payload.step)
+      if (knownState && Number.isInteger(preStep)) knownState.currentStep = completedSteps(preStep)
+      if (knownState && Array.isArray(payload.messages) && payload.messages.length > 0) {
+        knownState.concerns = new Map()
+        knownState.guard = null
+      }
+      if (!settings.enabled || settings.mode !== 'periodic') {
+        if (knownState) knownState.guard = null
+        return decision
+      }
       if (settings.provider === '' || settings.model === '') {
+        if (knownState) knownState.guard = null
         // 没选型号时每步都命不中；每 5 分钟最多留一条，够解释「为什么没审阅」。
-        const agentId = typeof payload.agent?.id === 'string' ? payload.agent.id : ''
-        const sessionKey = agentId !== '' ? agentId : (typeof payload.agent?.session?.id === 'string' ? payload.agent.session.id : '')
-        recordTraceThrottled(`advisor-no-model:${sessionKey}`, {
+        recordTraceThrottled(`advisor-no-model:${advisorSessionId}`, {
           kind: 'advisor',
           event: 'skip',
-          sessionId: sessionKey,
+          sessionId: advisorSessionId,
           text: '顾问审阅没有触发：还没选顾问模型',
           detail: '在模型菜单或设置页的「顾问模型」里选一个',
         })
@@ -739,16 +1103,9 @@ export function apply(ctx, config) {
       const sessionId = typeof agent?.id === 'string'
         ? agent.id
         : (typeof session?.id === 'string' ? session.id : '')
-      // 这一步有新的用户/运行时输入时，先把输入交出去；审阅推迟到下一步，
-      // 免得建议插在用户刚说的话前面。用户在场，守卫也一起清掉。
-      if (Array.isArray(payload.messages) && payload.messages.length > 0) {
-        const state = sessionId === '' ? undefined : advisorStates.get(sessionId)
-        if (state) {
-          state.concerns = new Map()
-          state.guard = null
-        }
-        return decision
-      }
+      // 这一步有新的用户输入时，先把输入交出去；审阅推迟到下一步，
+      // 免得建议插在用户刚说的话前面。
+      if (Array.isArray(payload.messages) && payload.messages.length > 0) return decision
       if (payload.signal && payload.signal.aborted) return decision
       if (!session || typeof session.append !== 'function') return decision
       if (sessionId === '') return decision
@@ -786,7 +1143,16 @@ export function apply(ctx, config) {
       let state = advisorStates.get(sessionId)
       if (state === undefined || state.turn !== turn) {
         // 新 turn：关注点计数和守卫全部清零，用户的新输入就是新的开始。
-        state = { turn, lastStep: 0, reviewing: false, concerns: new Map(), guard: null, traceKey: '' }
+        state = {
+          turn,
+          lastStep: 0,
+          currentStep: 0,
+          reviewing: false,
+          concerns: new Map(),
+          guard: null,
+          traceKey: '',
+          executed: new Set(),
+        }
         advisorStates.set(sessionId, state)
         recordTrace({
           kind: 'advisor',
@@ -799,6 +1165,9 @@ export function apply(ctx, config) {
           model: advisorModelLabel(settings.provider, settings.model),
         })
       }
+      // 守卫按「当前走到第几步」过期；只拿上次审阅的步数会让 interval > 10 时
+      // 守卫一直拦到下一个审阅点（interval=1 时又只拦一步）。
+      state.currentStep = completedSteps(step)
       if (state.reviewing) return decision
       if (!isReviewDue(step, state.lastStep, settings.interval)) {
         // 每一步都记一条会把日志刷满：只在「下一个到期步」变化时留一条，
@@ -854,7 +1223,7 @@ export function apply(ctx, config) {
               turn,
               step: completedSteps(step),
               expiresAtStep: completedSteps(step) + ADVISOR_GUARD_STEPS,
-              signatures: new Set(),
+              signatures: new Set(state.executed instanceof Set ? state.executed : []),
             }
           }
           recapHistory.append({
@@ -887,6 +1256,7 @@ export function apply(ctx, config) {
           recordTrace({
             kind: 'advisor',
             event: 'skip',
+            noConcerns: true,
             sessionId,
             turn,
             step,
@@ -923,13 +1293,26 @@ export function apply(ctx, config) {
   }), 'wdx-relief: advisor periodic review')
 
   ctx.inject(['systemPrompt'], (scope) => {
-    console.log('[wdx-relief] 回复风格 prompt section 已注册')
     scope.systemPrompt.section({
       name: 'wdx-relief:reply-style',
       order: STYLE_SECTION_ORDER,
       interpolate: false,
       text: () => buildStylePrompt(config),
     })
+    scope.systemPrompt.section({
+      name: 'wdx-relief:potato-sister',
+      order: POTATO_SISTER_SECTION_ORDER,
+      interpolate: false,
+      text: () => buildPotatoSisterPrompt(config),
+    })
+    console.log('[wdx-relief] 回复风格 / 土豆姐模式 prompt section 已注册')
+  })
+
+  // 本插件有自己的配置页（plugins.bundle.config）；关掉 Settings 的 schema 自动页，
+  // 避免同一份配置在「设置 → 内置插件」里再出现一张表单。
+  ctx.inject(['settings'], (scope) => {
+    if (!scope.settings || typeof scope.settings.configure !== 'function') return
+    scope.effect(() => scope.settings.configure({ auto: false }, ctx.fiber), 'wdx-relief: settings auto page')
   })
 
   ctx.effect(() => {
@@ -992,6 +1375,7 @@ export function apply(ctx, config) {
           throw error
         }
         const entry = body && typeof body.entry === 'object' && body.entry !== null ? body.entry : body
+        progressLangs.set(sessionId, entry.lang === 'en' ? 'en' : 'zh')
         const requestedTurn = Number(entry.turn)
         const bucket = Number(entry.bucket)
         const summary = typeof entry.summary === 'string' ? entry.summary.slice(0, 500) : ''
@@ -1010,15 +1394,35 @@ export function apply(ctx, config) {
         if (jobId !== '') {
           const priorTurn = recapHistory.jobTurnFor(sessionId, anchor, jobId)
           if (priorTurn > 0) turn = priorTurn
-          const originGoal = recapHistory.jobGoalFor(sessionId, anchor)
-          if (originGoal !== '' && entry.digest && typeof entry.digest === 'object') entry.digest.goal = originGoal
+          if (entry.digest && typeof entry.digest === 'object') {
+            // 任务起点那一轮的摘要里存了真实的用户目标和最后回复；优先用它，
+            // 比「最早一条任务进度的 jobGoal」可靠（后者可能是任务启动后才写的）。
+            const originUser = recapHistory.turnUserFor(sessionId, turn)
+            const originReply = recapHistory.turnReplyFor(sessionId, turn)
+            if (originUser !== '') entry.digest.goal = originUser
+            else {
+              const originGoal = recapHistory.jobGoalFor(sessionId, anchor)
+              if (originGoal !== '') entry.digest.goal = originGoal
+            }
+            if (originReply !== '') entry.digest.turnReply = originReply
+          }
         }
         // 页面刷新后客户端可能重发同一档；历史里已有就不再调一次模型。
-        const duplicate = recapHistory.list(sessionId).some((item) => item.kind === 'progress'
+        // 例外：这一档只有 Host 的本地兜底摘要，而客户端带了 digest 可以生成模型版本；
+        // 放行一次，让 recapHistory 用模型版本替换它（turn 刚好卡在档尾结束时常见）。
+        // 页面刷新后 turn/start 可能已滚出事件窗口，客户端算出的 anchor 会偏移；
+        // 同一轮的同一档不能因为 anchor 不同就重复写。后台任务按 jobId 分辨，
+        // 非任务进度按 (turn, bucket) 分辨。
+        const duplicate = recapHistory.list(sessionId).find((item) => item.kind === 'progress'
           && item.turn === turn
-          && (item.anchor || 0) === anchor
-          && item.bucket === bucket)
-        if (duplicate) {
+          && item.bucket === bucket
+          && (jobId !== '' ? item.jobId === jobId : (item.jobId || '') === ''))
+        const canUpgradeHostLocal = duplicate !== undefined
+          && duplicate.host === true
+          && duplicate.generated !== true
+          && (duplicate.anchor || 0) === anchor
+          && entry.digest !== null && typeof entry.digest === 'object'
+        if (duplicate !== undefined && !canUpgradeHostLocal) {
           recordTrace({
             kind: 'progress',
             event: 'skip',
@@ -1064,7 +1468,7 @@ export function apply(ctx, config) {
         })
         recordTrace({
           kind: 'progress',
-          event: appended ? 'done' : 'skip',
+          event: appended ? 'done' : 'error',
           sessionId,
           turn,
           step: Number(entry.steps) || 0,
@@ -1074,10 +1478,11 @@ export function apply(ctx, config) {
             `第 ${bucket} 档`,
             generated !== null ? '模型改写' : '用客户端兜底文案',
             jobName !== '' ? `后台任务 · ${jobName}` : '',
+            appended ? '' : '历史写盘失败（重启/权限？）',
           ].filter((part) => part !== '').join(' · '),
           model: generated !== null && typeof generated.model === 'string' ? generated.model : '',
         })
-        return { appended }
+        return appended ? { appended: true } : { appended: false, reason: 'write-failed' }
       }),
     })
     const disposeBtw = ctx.connection.fetch.register({
@@ -1101,7 +1506,13 @@ export function apply(ctx, config) {
       fetch: (request) => handleRequest(request, (sessionId, signal, body) => {
         const clear = body && body.clear === true
         if (clear) {
-          const removed = trace.clear({ sessionId: typeof sessionId === 'string' ? sessionId : '' })
+          // 只在有会话时清这个会话的记录；空 sessionId 不能变成「清空全部会话」。
+          if (typeof sessionId !== 'string' || sessionId === '') {
+            const error = new Error('sessionId is required to clear the log')
+            error.code = 'invalid-params'
+            throw error
+          }
+          const removed = trace.clear({ sessionId })
           return { items: [], removed }
         }
         const limit = Number(body && body.limit)
@@ -1111,6 +1522,7 @@ export function apply(ctx, config) {
             limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 500) : undefined,
           }),
           total: trace.size(),
+          stats: llmStats.snapshot(sessionId),
         }
       }),
     })

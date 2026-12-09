@@ -15,7 +15,9 @@
  *
  * 约束：
  * - 工厂函数不产生模块级副作用；样式随组件挂载，卸载时由 React 移除。
- * - 配置页使用官方 SettingsFormModel / SettingsForm 的暂存-保存模型。
+ * - 配置页使用官方 SettingsFormModel / SettingsForm 的暂存-保存模型；
+ *   顾问开关和「顾问模型」例外：按一下就生效，按会话写本地 advisor.json；
+ *   只有默认层才由 Host 通过 configEditor 写回 Config。
  * - 输入框灰字是用户选择的 Codex 式体验，定位会测量 composer 布局；
  *   这是本插件已知的宿主 DOM 耦合点。
  */
@@ -241,6 +243,7 @@ window.__ModuleLoader__.load({
       '.wdxh-line{color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;white-space:pre-wrap;margin:0;font-size:12px;line-height:18px}',
       '.wdxh-adviceMeta{color:var(--dsw-alias-label-caption);font-size:11px}',
       '.wdxh-label{color:var(--dsw-alias-label-caption);margin-right:4px;font-size:11px}',
+      '.wdxh-repeat{color:var(--dsw-alias-state-business-primary);font-variant-numeric:tabular-nums;flex:none;font-size:10px;line-height:16px}',
       '.wdxp-skeleton{flex-direction:column;gap:2px;display:flex}',
       '.wdxp-skeletonRow{height:38px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-skeleton)}',
       // 状态芯片：和模型选择器同一规格的 28px 触发器，跟在它左边，随时看得到顾问状态。
@@ -248,12 +251,22 @@ window.__ModuleLoader__.load({
       '@media (hover:hover){.wdxa-chip:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
       '.wdxa-chip:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}',
       '.wdxa-chipDot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);flex:none}',
-      '.wdxa-chipDot[data-state="unselected"]{background:var(--dsw-alias-state-warn-label)}',
+      '.wdxa-chipDot[data-state="unselected"],.wdxa-chipDot[data-state="same"]{background:var(--dsw-alias-state-warn-label)}',
       '.wdxa-chipDot[data-state="off"]{background:var(--dsw-alias-label-tertiary)}',
       '.wdxa-chipDot[data-state="error"]{background:var(--dsw-alias-state-error-primary)}',
       '.wdxa-chipLabel{color:var(--dsw-alias-label-tertiary);flex:none}',
       '.wdxa-chipName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary)}',
       '.wdxa-chipName[data-state="off"]{color:var(--dsw-alias-label-tertiary)}',
+      // DSH 的输入框行在窄模式下会挂 `data-model-compact`，同时设置
+      // `--dsh-composer-model-text-display:none` / `--dsh-composer-model-icon-display:block`。
+      // 顾问芯片直接用宿主这两个信号：文字跟着模型标签一起隐藏，图标跟着一起出现，
+      // 不猜断点、也不用测量 DOM。
+      '.wdxa-chipExpanded{min-width:0;align-items:center;gap:4px;display:var(--dsh-composer-model-text-display,flex)}',
+      '.wdxa-chipCompact{display:var(--dsh-composer-model-icon-display,none)}',
+      '.wdxa-chipCompactInner{align-items:center;justify-content:center;gap:3px;display:flex}',
+      '[data-model-compact] .wdxa-chip{width:28px;max-width:none;padding:0;justify-content:center;gap:0}',
+      '.wdxa-chipIcon{width:16px;height:16px;color:var(--dsw-alias-label-secondary);display:block;flex:none}',
+      '.wdxa-chipDotCompact{width:5px;height:5px}',
       '.wdxa-backdrop{position:absolute;bottom:calc(100% + 4px);left:0;right:0;z-index:100;display:flex;justify-content:center}',
       '.wdxa-backdropBelow{bottom:auto;top:calc(100% + 4px)}',
       '.wdxa-card{box-sizing:border-box;width:min(340px,100%);max-height:min(520px,60vh);border:0;border-radius:var(--dsw-radius-lg);background:var(--dsw-specific-menu,var(--dsw-alias-bg-base));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);flex-direction:column;display:flex;overflow:hidden}',
@@ -288,6 +301,33 @@ window.__ModuleLoader__.load({
       '.wdxl-text{color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;font-size:12px;line-height:18px}',
       '.wdxl-detail{color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere;font-size:11px;line-height:16px}',
       '.wdxl-eventError{color:var(--dsw-alias-state-error-primary)}',
+      '.wdxl-groupHead{width:100%;padding:0;border:0;background:transparent;color:inherit;text-align:left;font:inherit;cursor:pointer;flex-direction:column;gap:2px;display:flex}',
+      '.wdxl-groupHead:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}',
+      '.wdxl-chevron{flex:none;margin-left:auto;color:var(--dsw-alias-label-tertiary);transition:transform 120ms ease}',
+      '.wdxl-chevronOpen{transform:rotate(180deg)}',
+      '.wdxl-groupBody{flex-direction:column;gap:4px;margin-top:4px;padding-top:4px;border-top:1px solid var(--dsw-alias-border-l2);display:flex}',
+      '.wdxl-groupItem{border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-base);flex-direction:column;gap:2px;padding:6px 8px;display:flex}',
+      '.wdxl-stats{flex-direction:column;gap:4px;display:flex}',
+      '.wdxl-stat{border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);flex-direction:column;gap:4px;padding:8px 10px;display:flex}',
+      '.wdxl-statHead{align-items:center;gap:6px;flex-wrap:wrap;display:flex}',
+      '.wdxl-statLabel{color:var(--dsw-alias-label-secondary);flex:none;font-size:11px;line-height:16px}',
+      '.wdxl-statModel{color:var(--dsw-alias-label-tertiary);min-width:0;flex:1;font-size:10px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.wdxl-statCalls{color:var(--dsw-alias-label-caption);flex:none;font-size:10px;line-height:16px}',
+      '.wdxl-statGrid{grid-template-columns:repeat(3,minmax(0,1fr));gap:2px 8px;display:grid}',
+      '.wdxl-statCell{gap:4px;min-width:0;font-size:10px;line-height:16px;display:flex}',
+      '.wdxl-statKey{color:var(--dsw-alias-label-caption);flex:none}',
+      '.wdxl-statVal{color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.wdxl-structureToggle{align-items:center;gap:4px;width:100%;padding:4px 0;border:0;background:transparent;color:var(--dsw-alias-label-secondary);text-align:left;cursor:pointer;font:inherit;display:flex}',
+      '.wdxl-structureToggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}',
+      '.wdxl-structure{flex-direction:column;gap:6px;max-height:280px;padding:6px 8px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);display:flex;overflow:auto}',
+      '.wdxl-structureKind{flex-direction:column;gap:3px;display:flex}',
+      '.wdxl-structureHead{align-items:center;gap:6px;display:flex;flex-wrap:wrap}',
+      '.wdxl-structureHead strong{color:var(--dsw-alias-label-secondary);font-size:11px}',
+      '.wdxl-structureHead span{color:var(--dsw-alias-label-tertiary);font-size:10px}',
+      '.wdxl-structureMsgs{flex-direction:column;gap:3px;display:flex}',
+      '.wdxl-structureMsg{border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-module-platform);flex-direction:column;gap:1px;padding:4px 6px;display:flex}',
+      '.wdxl-structureMsgHead{color:var(--dsw-alias-label-secondary);font-size:10px;line-height:15px}',
+      '.wdxl-structurePreview{color:var(--dsw-alias-label-tertiary);font-size:10px;line-height:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     ].join('')
 
     // 顶栏入口只挂 4 条规则，不跟着面板一起重复注入整份 CSS。
@@ -306,21 +346,25 @@ window.__ModuleLoader__.load({
     // -------------------------------------------------------------- locale
 
     var zh = {
-      'settings.intro': '上半部分是各功能开关，下半部分是回复偏好；回复偏好只打进 system prompt，不改变工具权限。',
+      'settings.intro': '上半部分是各功能开关，下半部分是回复与工作偏好；这些偏好只打进 system prompt，不改变任务目标和工具权限。',
       'settings.group.features': '功能',
       'settings.group.advisor': '顾问',
-      'settings.advisor.title': '顾问',
-      'settings.advisor.description': '让另一个模型担任顾问，审阅主模型的工作并给出建议。选择入口是输入框右下角模型选择器左边的「顾问」芯片，不用打开模型菜单；建议选比主模型更强的模型。',
+      'settings.advisor.title': '顾问开关（当前会话）',
+      'settings.advisor.description': '开关和模型只作用于当前会话，其它会话各自保留自己的状态。审阅主模型的工作并给出建议；选择入口是输入框右下角模型选择器左边的「顾问」芯片。',
       'settings.advisorMode.title': '顾问介入方式',
-      'settings.advisorMode.description': '选择顾问什么时候查看主模型的工作。',
+      'settings.advisorMode.description': '选择顾问什么时候查看主模型的工作（全局设置）。',
       'settings.advisorMode.periodic': '定期审阅',
       'settings.advisorInterval.title': '审阅间隔',
-      'settings.advisorInterval.description': '主模型每走这么多步，顾问审阅一次。数字越小检查越勤，但更慢、更费电量。',
+      'settings.advisorInterval.description': '主模型每走这么多步，顾问审阅一次。数字越小检查越勤，但更慢、更费电量（全局设置，保存后对所有会话生效）。',
       'settings.advisorInterval.unit': '步',
       'settings.advisor.note': '顾问只读当前对话快照，不调用任何工具；建议会作为运行时上下文进入主模型，并记录在「会话回顾」的审阅里。',
+      'settings.advisor.saveFirst': '先保存当前设置失败；请重试后再改顾问。',
       'settings.advisorModel.title': '顾问模型',
-      'settings.advisorModel.description': '输入框旁「顾问」芯片和这里是同一个选择；选完立即生效，不用点保存',
+      'settings.advisorModel.description': '当前会话的顾问模型；输入框旁「顾问」芯片和这里是同一条会话的选择，选完立即生效，不用点保存',
       'settings.advisorModel.none': '无（不使用顾问）',
+      'settings.advisorModel.noModelHint': '顾问已开启，但当前会话还没选顾问模型，不会审阅。',
+      'settings.advisorModel.sameMainHint': '当前顾问和主模型相同（或同属 DeepSeek 系），不会审阅；换一个别的模型。',
+      'settings.advisorModel.sameMainOption': '（与主模型相同，不会审阅）',
       'settings.advisorModel.loading': '正在读取模型目录…',
       'settings.advisorModel.unavailable': '模型目录读不出来；在插件管理页把插件关掉再打开（重载 Host）后重试',
       'settings.advisorModel.routeMissing': 'Host 侧插件还没加载顾问路由；在插件管理页把插件关掉再打开即可重载，不用重启 DSH。',
@@ -335,6 +379,10 @@ window.__ModuleLoader__.load({
       'reply.actionable.description': '先给结果和下一步，少铺垫；能一句话说清就不展开；保留风险与失败条件',
       'reply.eli5.title': 'ELI5 模式',
       'reply.eli5.description': '默认用 ELI5 的方式和我说话，如果我要求则深入讲解',
+      'settings.group.workstyle': '工作方式',
+      'potato.title': '土豆姐模式',
+      'potato.description': '先证据后结论、先复述目标、修根因而不是打补丁、用夸张的高标准逼出更彻底的解法（默认开启）',
+      'potato.note': '开启后这组工作要求会注入 system prompt；只约束做事方式，不改变任务目标、工具权限和安全规则。',
       'reply.style.title': '回复风格',
       'reply.style.description': '选择整体语气和表达方式',
       'reply.style.default': '默认',
@@ -365,7 +413,7 @@ window.__ModuleLoader__.load({
       'settings.recapActivity.title': '活动流水',
       'settings.recapActivity.description': '正在读文件、跑命令、改代码；本地生成，零模型调用（默认关闭）',
       'settings.recapJobs.title': '后台任务进度',
-      'settings.recapJobs.description': '本轮结束或停在等你回答、而后台任务还在跑时，读取它的最新输出并结合本轮上下文写成一条进度；没有新输出就不记',
+      'settings.recapJobs.description': '本轮结束或停在等你回答、而后台任务还在跑时，读取它的最新输出并结合本轮上下文写成一条进度；没有新输出就不记（需开启「实时进度」）',
       'settings.advanced': '高级（一般不用改）',
       'settings.advancedHide': '收起高级设置',
       'settings.btwHint': '提示：右侧 WDX Relief 面板的「旁问」Tab 可以直接问当前模型，底部可以选旁问模型；问答不会进入主上下文。',
@@ -455,6 +503,8 @@ window.__ModuleLoader__.load({
       'panel.recapGroupReview': '审阅 {count}',
       'panel.recapReviewModel': '顾问模型',
       'panel.recapReviewLines': '共 {count} 行',
+      'panel.recapReviewRepeat': '重复',
+      'panel.recapReviewRepeatDetail': '{count} 次 · 第 {first}–{last} 步',
       'panel.recapReviewSteps': '距上次审阅',
       'panel.recapReviewDuration': '用时',
       'panel.recapReviewEmpty': '这个筛选下还没有审阅记录',
@@ -524,8 +574,10 @@ window.__ModuleLoader__.load({
       'advisor.chipPick': '还没选顾问；点一下选择',
       'advisor.chipCurrent': '当前顾问：{model}；点一下换',
       'advisor.chipOff': '顾问已关闭；点一下查看已选的顾问',
-      'advisor.chipOffEmpty': '顾问已关闭、还没选模型；点一下选顾问（到插件设置里打开总开关后才会审阅）',
+      'advisor.chipOffEmpty': '顾问已关闭、还没选模型；点一下选顾问（在设置页打开当前会话的开关后才会审阅）',
       'advisor.chipFailed': '读取失败',
+      'advisor.chipSameMain': '当前顾问和主模型是同一个模型，不会审阅；点一下换一个',
+      'advisor.unselected': '未选顾问',
       'advisor.chipFailedTitle': '顾问目录读取失败；点一下重试',
       'advisor.emptySameModel': '主模型已经是 DeepSeek，不用再选 DeepSeek 做顾问；换个别的模型再选。',
       'advisor.disabled': '未启用',
@@ -537,6 +589,8 @@ window.__ModuleLoader__.load({
       'advisor.footerDisabled': '顾问模式已关闭；到插件设置里打开「顾问」后才会运行。',
       'advisor.footerSameAsMain': '已选的顾问和主模型是同一个模型，不会审阅；换一个别的模型。',
       'advisor.routeMissing': '顾问选择路由还没加载：在插件管理页把插件关掉再打开即可重载，不用重启 DSH。',
+      'advisor.persistFailed': '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限后重试。',
+      'settings.advisor.persistFailed': '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限。',
       'btw.modelLoading': '加载模型…',
       'btw.modelHint': '旁问使用的模型，不改变主会话',
       'btw.routeMissing': '旁问路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。',
@@ -545,6 +599,27 @@ window.__ModuleLoader__.load({
       'trace.empty': '还没有记录：摘要写完、进度记上、顾问审阅过之后会出现在这里',
       'trace.offHint': '摘要、进度、顾问审阅都没在跑；打开其中一个之后才会有记录',
       'trace.loading': '正在读取…',
+      'trace.routeMissing': '日志路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。',
+      'trace.noConcernsSummary': '连续 {count} 次没有意见（不写进会话）',
+      'trace.statsCalls': '调用 {count} 次',
+      'trace.statsErrors': '失败 {count}',
+      'trace.statsMain': '主力模型',
+      'trace.statsSummary': '摘要/进度模型',
+      'trace.statsAdvisor': '顾问模型',
+      'trace.statsInput': '输入',
+      'trace.statsOutput': '输出',
+      'trace.statsCache': '缓存读',
+      'trace.statsTtft': 'TTFT',
+      'trace.statsTtftHint': '平均首 token 时间（TTFT）',
+      'trace.statsTps': 'tok/s',
+      'trace.statsReasoning': '推理',
+      'trace.structureTitle': '输入结构（最近一次）',
+      'trace.structureMessages': '消息 {count} 条',
+      'trace.structureSystem': '系统 {count} 字',
+      'trace.structureChars': '总字符 {count}',
+      'trace.structureTools': '工具 {count} 个',
+      'trace.structureMore': '还有 {count} 条未展示',
+      'trace.structureToolList': '工具：{names}',
       'trace.error': '日志读取失败',
       'trace.refresh': '刷新',
       'trace.clear': '清空',
@@ -560,6 +635,7 @@ window.__ModuleLoader__.load({
       'trace.event.error': '失败',
       'trace.meta.turnStep': '第 {turn} 轮 · 第 {step} 步',
       'trace.advisorOn': '顾问：开 · 每 {interval} 步审一次',
+      'trace.advisorSameMain': '顾问：与主模型相同，不会审阅',
       'trace.advisorOff': '顾问：关闭',
       'trace.advisorNoModel': '顾问：没选模型',
       'trace.autoRefresh': '每 5 秒自动刷新',
@@ -577,11 +653,11 @@ window.__ModuleLoader__.load({
     }
 
     var en = {
-      'settings.intro': 'Feature switches come first, reply preferences after; reply preferences only shape the system prompt and never change tool permissions.',
+      'settings.intro': 'Feature switches come first, reply and work preferences after; those preferences only shape the system prompt and never change the task goal or tool permissions.',
       'settings.group.features': 'Features',
       'settings.group.advisor': 'Advisor',
-      'settings.advisor.title': 'Advisor',
-      'settings.advisor.description': 'Let another model act as an advisor: review the main model\u2019s work and give advice. Pick it from the Advisor chip left of the composer model selector, without opening the model menu; a model stronger than the main one is recommended.',
+      'settings.advisor.title': 'Advisor switch (current session)',
+      'settings.advisor.description': 'The switch and model apply only to the current session; other sessions keep their own state. The advisor reviews the main model\u2019s work and gives advice; pick it from the Advisor chip left of the composer model selector.',
       'settings.advisorMode.title': 'When the advisor steps in',
       'settings.advisorMode.description': 'Choose when the advisor looks at the main model\u2019s work.',
       'settings.advisorMode.periodic': 'Every few steps',
@@ -589,9 +665,13 @@ window.__ModuleLoader__.load({
       'settings.advisorInterval.description': 'The main model takes this many steps between reviews. Lower values check more often, but cost more time and tokens.',
       'settings.advisorInterval.unit': 'steps',
       'settings.advisor.note': 'The advisor reads the current conversation snapshot and calls no tools; its advice enters the main model as runtime context and appears under Reviews in Session review.',
+      'settings.advisor.saveFirst': 'Saving the pending settings failed; retry before changing the advisor.',
       'settings.advisorModel.title': 'Advisor model',
-      'settings.advisorModel.description': 'The same choice as the Advisor chip beside the composer; it applies immediately, no save needed.',
+      'settings.advisorModel.description': 'The advisor model for the current session; the Advisor chip beside the composer is the same per-session choice, applied immediately without saving.',
       'settings.advisorModel.none': 'None (no advisor)',
+      'settings.advisorModel.noModelHint': 'The advisor is on for this session, but no advisor model is selected, so it will not review.',
+      'settings.advisorModel.sameMainHint': 'The selected advisor is the same model as the main model (or the same DeepSeek family), so it will not review; pick another model.',
+      'settings.advisorModel.sameMainOption': ' (same as the main model, will not review)',
       'settings.advisorModel.loading': 'Reading the model catalog\u2026',
       'settings.advisorModel.unavailable': 'Model catalog unreadable; toggle the plugin off and on in the plugin manager to reload it, then retry',
       'settings.advisorModel.routeMissing': 'The Host plugin has not loaded the advisor route; toggle it off and on in the plugin manager to reload, no DSH restart needed.',
@@ -606,6 +686,10 @@ window.__ModuleLoader__.load({
       'reply.actionable.description': 'Lead with the result and next step; one sentence when one suffices; keep risks and failure conditions',
       'reply.eli5.title': 'ELI5 mode',
       'reply.eli5.description': "Talk to me like I'm 5 by default; go deeper when I ask",
+      'settings.group.workstyle': 'Work style',
+      'potato.title': 'Potato Sister mode',
+      'potato.description': 'Demand evidence before conclusions, restate the goal first, fix root causes instead of patches, and hold an exaggeratedly high bar (on by default)',
+      'potato.note': 'When on, these working rules are injected into the system prompt; they constrain how the model works, not the task goal, tool permissions, or safety rules.',
       'reply.style.title': 'Reply style',
       'reply.style.description': 'Choose the overall tone and expression',
       'reply.style.default': 'Default',
@@ -636,7 +720,7 @@ window.__ModuleLoader__.load({
       'settings.recapActivity.title': 'Activity stream',
       'settings.recapActivity.description': 'Reading files, running commands, editing code; local, no model call (off by default)',
       'settings.recapJobs.title': 'Background job progress',
-      'settings.recapJobs.description': 'While a background job from this turn still runs after the turn ended or while you are answering, read its latest output and explain it in the turn context once per interval; nothing new means no entry',
+      'settings.recapJobs.description': 'While a background job from this turn still runs after the turn ended or while you are answering, read its latest output and explain it in the turn context once per interval; nothing new means no entry (requires Realtime progress)',
       'settings.advanced': 'Advanced (rarely needed)',
       'settings.advancedHide': 'Hide advanced settings',
       'settings.btwHint': 'Tip: the Aside tab in the WDX Relief panel asks the current model; pick a model at the bottom. The exchange never enters the model context.',
@@ -726,6 +810,8 @@ window.__ModuleLoader__.load({
       'panel.recapGroupReview': 'Reviews {count}',
       'panel.recapReviewModel': 'Advisor model',
       'panel.recapReviewLines': '{count} lines',
+      'panel.recapReviewRepeat': 'Repeated',
+      'panel.recapReviewRepeatDetail': '{count} times · steps {first}–{last}',
       'panel.recapReviewSteps': 'Steps since review',
       'panel.recapReviewDuration': 'Took',
       'panel.recapReviewEmpty': 'No reviews under this filter',
@@ -795,8 +881,10 @@ window.__ModuleLoader__.load({
       'advisor.chipPick': 'No advisor selected; click to choose one',
       'advisor.chipCurrent': 'Current advisor: {model}; click to change',
       'advisor.chipOff': 'Advisor is off; click to review the saved advisor',
-      'advisor.chipOffEmpty': 'Advisor is off and no model is selected; click to pick one (turn on the switch in the plugin settings to run reviews)',
+      'advisor.chipOffEmpty': 'Advisor is off and no model is selected; click to pick one (turn on the current session\u2019s switch in settings to run reviews)',
       'advisor.chipFailed': 'Unavailable',
+      'advisor.chipSameMain': 'The advisor is the same model as the main model, so it will not review; click to change it',
+      'advisor.unselected': 'No model',
       'advisor.chipFailedTitle': 'Could not read the advisor catalog; click to retry',
       'advisor.emptySameModel': 'The main model is already DeepSeek, so DeepSeek is not offered as an advisor; pick another model.',
       'advisor.disabled': 'Off',
@@ -808,6 +896,8 @@ window.__ModuleLoader__.load({
       'advisor.footerDisabled': 'Advisor mode is off; turn on Advisor in the plugin settings to run it.',
       'advisor.footerSameAsMain': 'The selected advisor is the same model as the main model, so nothing is reviewed; pick another model.',
       'advisor.routeMissing': 'The advisor route is not loaded yet; toggle the plugin off and on in the plugin manager to reload, no DSH restart needed.',
+      'advisor.persistFailed': 'The choice applied but the local preference could not be saved; it will be lost after a restart. Check disk/permissions and retry.',
+      'settings.advisor.persistFailed': 'The choice applied but the local preference could not be saved; it will be lost after a restart. Check disk/permissions.',
       'btw.modelLoading': 'Loading models…',
       'btw.modelHint': 'Model for this aside; it does not change the main session',
       'btw.routeMissing': 'The aside route is not loaded yet: the Host plugin lacks this code; save any setting to reload the plugin — no restart needed.',
@@ -816,6 +906,27 @@ window.__ModuleLoader__.load({
       'trace.empty': 'Nothing yet; entries appear once a recap is written, progress is recorded or the advisor reviews',
       'trace.offHint': 'Recaps, progress and the advisor are all idle; turn one on to collect entries',
       'trace.loading': 'Reading…',
+      'trace.routeMissing': 'The log route is not loaded yet: the Host plugin lacks this code; save any setting to reload the plugin — no restart needed.',
+      'trace.noConcernsSummary': '{count} reviews in a row found no concerns (not written to the session)',
+      'trace.statsCalls': '{count} calls',
+      'trace.statsErrors': '{count} failed',
+      'trace.statsMain': 'Main model',
+      'trace.statsSummary': 'Summary/progress model',
+      'trace.statsAdvisor': 'Advisor model',
+      'trace.statsInput': 'Input',
+      'trace.statsOutput': 'Output',
+      'trace.statsCache': 'Cache read',
+      'trace.statsTtft': 'TTFT',
+      'trace.statsTtftHint': 'Average time to first token (TTFT)',
+      'trace.statsTps': 'tok/s',
+      'trace.statsReasoning': 'Reasoning',
+      'trace.structureTitle': 'Last request structure',
+      'trace.structureMessages': '{count} messages',
+      'trace.structureSystem': '{count} system chars',
+      'trace.structureChars': '{count} chars total',
+      'trace.structureTools': '{count} tools',
+      'trace.structureMore': '{count} more hidden',
+      'trace.structureToolList': 'Tools: {names}',
       'trace.error': 'Could not read the log',
       'trace.refresh': 'Refresh',
       'trace.clear': 'Clear',
@@ -831,6 +942,7 @@ window.__ModuleLoader__.load({
       'trace.event.error': 'Failed',
       'trace.meta.turnStep': 'turn {turn} · step {step}',
       'trace.advisorOn': 'Advisor: on · every {interval} steps',
+      'trace.advisorSameMain': 'Advisor: same as the main model, so no reviews',
       'trace.advisorOff': 'Advisor: off',
       'trace.advisorNoModel': 'Advisor: no model selected',
       'trace.autoRefresh': 'Auto-refreshes every 5 s',
@@ -954,25 +1066,26 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 顾问模型目录 / 选择 / 开关。
-     * `set` 和 `enable` 立即生效；返回最新目录、选择和开关状态。
+     * 本地 Host 路由的统一 POST 外壳：先按当前页面 origin 发，失败再退回页面
+     * 绝对 origin；2.5s 超时兜底；404 转成 `route-missing`；`ok:false` 抛错误。
+     * 顾问目录/选择/开关、日志 Tab 都走这里。
      */
-    async function requestAdvisor(body) {
+    async function requestRouteJson(path, body, timeoutMs) {
       if (typeof fetch !== 'function') throw new Error('fetch is unavailable')
       // 桌面端 webview 里相对路径有时会解析到失效的端口（ERR_EMPTY_RESPONSE），
       // 先按当前页面 origin 发，失败再退回页面绝对 origin。
       // 注意：不能硬编码别的端口——Host 有 Host/Origin 栅栏，跨 origin
       // 会被 403 拒绝；而且 web 服务端口是启动时随机分配的。
-      var targets = [ADVISOR_PATH]
+      var targets = [path]
       try {
         if (typeof location !== 'undefined' && location && location.origin && location.origin !== 'null') {
-          targets.push(location.origin + ADVISOR_PATH)
+          targets.push(location.origin + path)
         }
       } catch (error) { /* 拿不到 origin 就只用相对路径 */ }
       var lastFailure = null
       for (var attempt = 0; attempt < targets.length; attempt += 1) {
         try {
-          return await advisorFetch(targets[attempt], body)
+          return await fetchRouteJson(targets[attempt], body, path, timeoutMs)
         } catch (error) {
           lastFailure = error
           // 只有网络层失败（fetch 本身抛 TypeError）才试下一个目标；
@@ -980,17 +1093,18 @@ window.__ModuleLoader__.load({
           if (!(error instanceof TypeError)) throw error
         }
       }
-      throw lastFailure || new Error('advisor fetch failed')
+      throw lastFailure || new Error('route fetch failed')
     }
 
-    async function advisorFetch(url, body) {
+    async function fetchRouteJson(url, body, path, timeoutMs) {
       // 超时兜底：webview 里相对路径解析到死端口时 fetch 可能永远不 settle
-      // （ERR_INCOMPLETE_CHUNKED_ENCODING / 连接挂起），不超时就会一直占着
-      // inflight 标志，状态永远不回填。2.5s 对本地回环足够宽。
+      // （ERR_INCOMPLETE_CHUNKED_ENCODING / 连接挂起），不超时状态行就永远不回填。
+      // 普通读取 2.5s；写 Config 的顾问动作要过 configEditor，放宽到 10s。
+      var limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 2500
       var controller = typeof AbortController === 'function' ? new AbortController() : null
       var timer = null
       if (controller) {
-        timer = setTimeout(function () { controller.abort() }, 2500)
+        timer = setTimeout(function () { controller.abort() }, limit)
       }
       var response
       try {
@@ -1003,7 +1117,7 @@ window.__ModuleLoader__.load({
         })
       } catch (error) {
         if (controller && error && error.name === 'AbortError') {
-          var timedOut = new Error('advisor fetch timed out after 2500ms')
+          var timedOut = new Error('request timed out after ' + limit + 'ms: ' + path)
           timedOut.code = 'timeout'
           throw timedOut
         }
@@ -1018,12 +1132,23 @@ window.__ModuleLoader__.load({
           ? failure.message
           : ('HTTP ' + response.status))
       }
-      var data = payload.data || {}
+      return payload.data || {}
+    }
+
+    /**
+     * 顾问模型目录 / 选择 / 开关。
+     * `set` 和 `enable` 立即生效；返回最新目录、选择和开关状态。
+     */
+    async function requestAdvisor(body) {
+      // 写开关/选择会经过 Host 的 configEditor（有 profile 锁和重组），给更宽的超时。
+      var write = body && (body.action === 'set' || body.action === 'enable' || body.action === 'reset')
+      // 目录要逐个 provider 调 listModels，2.5 秒经常不够；超时会让芯片/设置页误报读取失败。
+      var timeout = write ? 10000 : (body && body.action === 'catalog' ? 8000 : undefined)
+      var data = await requestRouteJson(ADVISOR_PATH, body, timeout)
       // 任何一次成功的目录请求都顺手更新全局状态 store：
-      // 设置面板、状态芯片、选择浮层共享同一份状态。
+      // 设置面板、状态芯片、选择浮层按会话共享同一份状态。
       if (body && body.action === 'catalog') {
-        advisorCatalogCache = data
-        advisorStatusStore.set(data)
+        advisorStatusStore.set(body.sessionId || '', data)
       }
       return data
     }
@@ -1120,15 +1245,26 @@ window.__ModuleLoader__.load({
     /** 追加一条运行中的进度快照；失败静默，不打扰主任务。 */
     async function requestProgress(sessionId, entry, signal) {
       try {
-        await fetch(PROGRESS_PATH, {
+        var response = await fetch(PROGRESS_PATH, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ sessionId: sessionId, entry: entry }),
           signal: signal,
         })
+        var payload = null
+        try { payload = await response.json() } catch (error) { /* non-JSON route */ }
+        // 路由缺失/未加载时可能返回 404 HTML；不能当成写成功。
+        if (!response.ok || !payload || payload.ok !== true) {
+          if (typeof console !== 'undefined' && console.warn) console.warn('[wdx-relief] progress was not recorded', response.status)
+          return false
+        }
+        // 重复条目（同一档已有）是成功处理，不该每 30 秒重试；只有历史写盘失败才重试。
+        if (payload.data && payload.data.reason === 'write-failed') return false
+        return true
       } catch (error) {
-        // 断网、超时或路由未加载都按「这条没记上」处理，下一条继续。
+        // 断网、超时或路由未加载都按「这条没记上」处理。
+        return false
       }
     }
 
@@ -1699,11 +1835,13 @@ window.__ModuleLoader__.load({
       var list = Array.isArray(entries) ? entries : []
       var anchor = -1
       var turn = 0
+      var turnStartKnown = false
       for (var index = list.length - 1; index >= 0; index -= 1) {
         var candidate = eventOf(list[index])
         if (candidate && candidate.type === 'turn/start') {
           turn = eventTurn(candidate)
           anchor = index
+          turnStartKnown = true
           break
         }
       }
@@ -1718,7 +1856,7 @@ window.__ModuleLoader__.load({
           }
         }
         if (anchor === -1) {
-          return { turn: 0, running: false, startedAt: 0, elapsedMs: 0, lastEventAt: 0, silenceMs: 0, lastReplyAt: 0, quietMs: 0, endedAt: 0, endReason: null, status: 'idle', steps: 0, actions: [], tool: null, reasoning: '', phase: 'idle', awaiting: '', askQuestion: '', approvalTool: '' }
+          return { turn: 0, running: false, startedAt: 0, elapsedMs: 0, lastEventAt: 0, silenceMs: 0, lastReplyAt: 0, quietMs: 0, endedAt: 0, endReason: null, status: 'idle', steps: 0, actions: [], tool: null, reasoning: '', phase: 'idle', awaiting: '', askQuestion: '', approvalTool: '', turnStartKnown: false }
         }
         while (anchor > 0 && eventTurn(eventOf(list[anchor - 1])) === turn) anchor -= 1
       }
@@ -1846,6 +1984,7 @@ window.__ModuleLoader__.load({
         turn: turn,
         running: running,
         startedAt: startedAt,
+        turnStartKnown: turnStartKnown,
         elapsedMs: elapsedMs,
         lastEventAt: lastTime,
         silenceMs: silenceMs,
@@ -2131,19 +2270,24 @@ window.__ModuleLoader__.load({
         var time = typeof event.time === 'number' ? event.time : 0
         if (time < from || time >= to) continue
         var data = objectOf(event.data)
-        // 只要这一档里有事件就算模型有活动：没有活动的窗口不写进度，
-        // 等用户回答、等审批、或长命令没吐字时都保持安静。
-        if (event.type !== 'turn/start') events += 1
+        // 只把「模型真正做了点什么」算成活动：思考、完整助手消息里的思考、工具调用。
+        // 步骤开始、工具结果、审批结果、用户回复都只是流程事件；把它们算进来会让
+        // 一个只有 step/start + tool/result 的窗口写出「在推进，暂无新的说明」。
+        // 回复正文也不在这里算：它会把 anchor 重置到这一刻，正好是新窗口的起点。
 
         if (event.type === 'assistant/live-chunk') {
           var chunk = objectOf(data.chunk)
-          if (chunk.type === 'reasoning-delta') reasoning += String(chunk.text || '')
+          if (chunk.type === 'reasoning-delta') {
+            if (typeof chunk.text === 'string' && chunk.text !== '') events += 1
+            reasoning += String(chunk.text || '')
+          }
           continue
         }
         if (event.type === 'assistant/message') {
           var message = objectOf(data.message)
           var contentReasoning = reasoningFromContent(message.content)
           if (contentReasoning !== '') {
+            events += 1
             // 同一步可能既有 live-chunk 又有完整 message：忽略空白差异后能互相包含时
             // 只留更全的一份，不同步骤的思考则追加，不能因为窗口里已有思考就整段丢弃。
             if (reasoning === '') reasoning = contentReasoning
@@ -2162,6 +2306,7 @@ window.__ModuleLoader__.load({
           continue
         }
         if (event.type === 'tool/call') {
+          events += 1
           var described = describeToolCall(data.name, data.arguments)
           var keepTarget = described.verb !== 'command' && described.verb !== 'search' && described.verb !== 'web'
           var target = keepTarget ? described.target : ''
@@ -2304,7 +2449,22 @@ window.__ModuleLoader__.load({
         if (best === null || (Number(item.at) || 0) > (Number(best.at) || 0)) best = item
       }
       if (best === null) return null
-      return { turn: turn, text: best.summary, at: best.at, generated: best.generated === true }
+      return {
+        turn: turn,
+        text: best.summary,
+        at: best.at,
+        generated: best.generated === true,
+        // 刷新后 turn/start 可能滚出事件窗口；行上要用历史条目记下的真实 anchor
+        // 和起点来校正当前窗口，不能只留展示用的 text/at。
+        anchor: Number(best.anchor) || 0,
+        turnStartedAt: Number(best.turnStartedAt) || 0,
+        bucket: Number(best.bucket) || 0,
+        windowFromMs: Number(best.windowFromMs) || 0,
+        windowToMs: Number(best.windowToMs) || 0,
+        elapsedMs: Number(best.elapsedMs) || 0,
+        silenceMs: Number(best.silenceMs) || 0,
+        status: typeof best.status === 'string' ? best.status : '',
+      }
     }
 
     /** DSH 会把当前语言同步到 <html lang>；只区分中英文，和插件字典一致。 */
@@ -2324,10 +2484,37 @@ window.__ModuleLoader__.load({
      * 摘要写「这 10 分钟的思路和进展」，不再罗列命令；真正的模型摘要由
      * Host 的 progress 路由生成，这里只带时间窗和思考片段过去。
      */
+    /**
+     * 刷新后事件窗口可能已经没有 turn/start：view.startedAt / lastReplyAt 会
+     * 从窗口里第一条同轮事件开始，整轮的窗口和 anchor 都偏移。面板里同一轮
+     * 已有进度条目时，用它记下的真实起点/anchor 校正；有用户回复时 anchor
+     * 本身是真实事件时间，不跟着偏移。
+     */
+    function progressViewOf(view, historyEntry) {
+      if (!view || view.turnStartKnown !== false || !historyEntry
+        || Number(historyEntry.turn) !== Number(view.turn)) return view
+      var histStart = Number(historyEntry.turnStartedAt) || 0
+      var histAnchor = Number(historyEntry.anchor) || 0
+      var shift = histStart > 0 && Number(view.startedAt) > histStart ? Number(view.startedAt) - histStart : 0
+      var nextView = Object.assign({}, view)
+      if (histStart > 0) {
+        nextView.startedAt = histStart
+        nextView.elapsedMs = Math.max(0, Number(view.elapsedMs) + shift)
+      }
+      // 没有回复时 lastReplyAt 等于窗口起点，也跟着偏；有回复时它是真实的，
+      // 只把起点和 elapsed 拉回去。
+      if (histAnchor > 0 && Number(view.lastReplyAt) <= Number(view.startedAt) + 1000) {
+        nextView.lastReplyAt = histAnchor
+        nextView.quietMs = Math.max(0, Number(view.quietMs) + shift)
+      }
+      return nextView
+    }
+
     function progressEntryOf(view, settings, t, entries, lang, options) {
-      var bucket = Math.max(1, Math.floor(view.quietMs / settings.stallMs))
+      var effective = progressViewOf(view, options && options.historyEntry)
+      var bucket = Math.max(1, Math.floor(effective.quietMs / settings.stallMs))
       var windowMs = settings.stallMs
-      var digest = collectProgressDigest(entries, view, bucket, windowMs)
+      var digest = collectProgressDigest(entries, effective, bucket, windowMs)
       // 补记发生在档位中间：这一档还没走完，时间窗就别写到未来，否则面板上的
       // 「11–20 分」会比实际多出一截。
       var catchUp = Boolean(options && options.catchUp)
@@ -2338,12 +2525,12 @@ window.__ModuleLoader__.load({
       }
       var actions = progressActionLabels(digest, t)
       return {
-        turn: view.turn,
+        turn: effective.turn,
         bucket: bucket,
         // 这一档里有没有真实事件；0 表示模型这段时间什么都没做，不要写进度。
         events: digest.events,
         // 锚点跟着「上一次回复」走：同一次等待、同一个档位只记一条。
-        anchor: typeof view.lastReplyAt === 'number' ? view.lastReplyAt : 0,
+        anchor: typeof effective.lastReplyAt === 'number' ? effective.lastReplyAt : 0,
         status: 'stalled',
         summary: progressLocalSummary(digest, actions, t),
         activity: actions.join('；'),
@@ -2355,10 +2542,11 @@ window.__ModuleLoader__.load({
         windowMs: windowMs,
         windowFromMs: digest.from,
         windowToMs: digest.to,
-        turnStartedAt: typeof view.startedAt === 'number' ? view.startedAt : 0,
-        elapsedMs: view.elapsedMs,
-        silenceMs: bucket * windowMs,
-        steps: view.steps,
+        turnStartedAt: typeof effective.startedAt === 'number' ? effective.startedAt : 0,
+        elapsedMs: effective.elapsedMs,
+        // 真实的「多久没回复」：不是档位长度（补记/截断窗口时两者会差一截）。
+        silenceMs: Math.max(0, Number(effective.quietMs) || 0),
+        steps: effective.steps,
         catchUp: catchUp,
       }
     }
@@ -2638,14 +2826,46 @@ window.__ModuleLoader__.load({
       return now - last >= span
     }
 
+    /** 某个时间点落在哪一轮（取时间 <= 它的最后一个 turn/start）。 */
+    function turnAtTime(items, at) {
+      var list = Array.isArray(items) ? items : []
+      var time = Number(at) || 0
+      var best = 0
+      var bestTime = -Infinity
+      for (var index = 0; index < list.length; index += 1) {
+        var event = eventOf(list[index])
+        if (!event || event.type !== 'turn/start') continue
+        var started = Number(event.time) || 0
+        if (started <= 0 || started > time || started <= bestTime) continue
+        var turn = eventTurn(event)
+        if (turn < 1) continue
+        best = turn
+        bestTime = started
+      }
+      return best
+    }
+
+    /** 某一轮的 turn/start 时间；事件窗口里没有就返回 0。 */
+    function turnStartedAtOf(items, turn) {
+      var list = Array.isArray(items) ? items : []
+      for (var index = list.length - 1; index >= 0; index -= 1) {
+        var event = eventOf(list[index])
+        if (!event || event.type !== 'turn/start') continue
+        if (eventTurn(event) !== turn) continue
+        var time = Number(event.time) || 0
+        if (time > 0) return time
+      }
+      return 0
+    }
+
     /**
      * 后台任务还在跑时的进度快照：按任务自己的起点分档，同一次运行、同一档只记一条。
      * 只有任务真吐了新东西，调用方才应该发这一条；没有新输出的窗口不写进度。
      */
-    function jobProgressEntryOf(jobs, view, settings, t, lang, now, goal) {
+    function jobProgressEntryOf(jobs, view, settings, t, lang, now, goal, originTurn, originStartedAt) {
       var live = Array.isArray(jobs) ? jobs : []
       if (live.length === 0) return null
-      var turn = view && typeof view.turn === 'number' ? view.turn : 0
+      var turn = Number(originTurn) >= 1 ? Number(originTurn) : (view && typeof view.turn === 'number' ? view.turn : 0)
       if (turn < 1) return null
       var span = Math.max(1, Number(settings && settings.stallMs) || 600000)
       var anchor = 0
@@ -2694,7 +2914,7 @@ window.__ModuleLoader__.load({
         windowMs: span,
         windowFromMs: from,
         windowToMs: to,
-        turnStartedAt: view && typeof view.startedAt === 'number' ? view.startedAt : 0,
+        turnStartedAt: Number(originStartedAt) > 0 ? Number(originStartedAt) : (view && typeof view.startedAt === 'number' ? view.startedAt : 0),
         elapsedMs: Math.max(0, nowMs - anchor),
         silenceMs: 0,
         steps: 0,
@@ -2761,8 +2981,25 @@ window.__ModuleLoader__.load({
       // 窗口回到前台 / 页面恢复时 +1：触发一次「补一条」的机会，不等档位边界。
       var [resumeTick, setResumeTick] = useState(0)
       var resumeTickRef = useRef(0)
+      // /progress 失败（路由没加载、断网）后 30 秒再试一次；边界档可能已经过期，
+      // 那时的 Host 兜底会在轮次结束时补，运行中至少不静默丢。
+      var [progressRetryTick, setProgressRetryTick] = useState(0)
+      var progressRetryTimer = useRef(null)
       // 展开只按轮次记：换轮、换会话都回到单行，不把上一条的长文本留在下一轮。
       var [expandedTurn, setExpandedTurn] = useState(0)
+
+      useEffect(function () {
+        return function () {
+          if (progressRetryTimer.current !== null) clearTimeout(progressRetryTimer.current)
+        }
+      }, [])
+      function retryProgressSoon() {
+        if (progressRetryTimer.current !== null) clearTimeout(progressRetryTimer.current)
+        progressRetryTimer.current = setTimeout(function () {
+          progressRetryTimer.current = null
+          setProgressRetryTick(function (value) { return value + 1 })
+        }, 30000)
+      }
 
       // 切换会话时清掉上一会话的摘要、静默标记和请求去重键。
       useEffect(function () {
@@ -2951,14 +3188,16 @@ window.__ModuleLoader__.load({
       // 两种情况分开：`stalled` 只表示「没有任何事件」（真卡住）；`due` 表示
       // 「跑够久了还没给用户正文回复」，即使工具一直在动也算。
       // 等用户回答 / 等审批时不算「无新输出」：那不是在卡住，是在等人。
-      var stalled = Boolean(view.running && cfg.progress && !view.awaiting && view.silenceMs >= cfg.stallMs)
-      var due = Boolean(view.running && cfg.progress && view.quietMs >= cfg.stallMs)
+      // 行上的锚点/档位也用校正后的 view；否则刷新后计算到的「该不该记」会晚一整段。
+      var effectiveView = progressViewOf(view, progressNote)
+      var stalled = Boolean(effectiveView.running && cfg.progress && !effectiveView.awaiting && view.silenceMs >= cfg.stallMs)
+      var due = Boolean(effectiveView.running && cfg.progress && effectiveView.quietMs >= cfg.stallMs)
       useEffect(function () {
         if (!due) return
         setWaitedTurn(function (current) { return current === view.turn ? current : view.turn })
       }, [due, view.turn])
       var stickyProgress = due || (view.running && waitedTurn === view.turn)
-      var progressWindow = view.running && cfg.progress ? progressWindowOf(view.quietMs, cfg.stallMs) : null
+      var progressWindow = effectiveView.running && cfg.progress ? progressWindowOf(effectiveView.quietMs, cfg.stallMs) : null
       var progressBucket = progressWindow === null ? 0 : progressWindow.bucket
 
       // 运行中的这一行直接显示「会话回顾」里的进度摘要：Host 按时间窗用便宜模型
@@ -2985,33 +3224,50 @@ window.__ModuleLoader__.load({
       // 不能只等客户端自己写完那一条。
       }, [sessionId, cfg.progress, running, view.turn, noteRevision, progressBucket])
 
+      // Host 兜底是在档尾 + grace 之后才写，档位变化的瞬间读历史还看不到它。
+      // 运行中每 30 秒叫醒上面那条读取 effect，和面板的 30 秒刷新同拍；
+      // 否则面板已有新条目，行上还停在上一档，甚至误报「已 N 分没更新」。
+      useEffect(function () {
+        if (!sessionId || !cfg.progress || !running) return undefined
+        var timer = setInterval(function () {
+          setNoteRevision(function (value) { return value + 1 })
+        }, 30000)
+        return function () { clearInterval(timer) }
+      }, [sessionId, cfg.progress, running])
+
       // 超过一个间隔还没回复，就往「会话回顾」记一条进度；同一轮同一次等待同一档只发一次。
       // 只记「刚跨过去」的档位：切回会话、刷新、从休眠唤醒时，当前档位常常已经
       // 过了一大半，这时补记一条，下一条边界几十秒后就跟上，看起来像两条只隔 1 分钟。
       useEffect(function () {
         if (!sessionId) return
-        var plan = progressDueOf(view, cfg, reportedBuckets.current)
+        var plan = progressDueOf(effectiveView, cfg, reportedBuckets.current)
         // 正常档位没到、但页面刚从后台回来且确实漏了一档：补一条，别让人干等到
         // 下一个边界（挂起一小时后再等 10 分钟，行上还停着一小时前的进度）。
         var catchUp = plan === null
-          ? progressCatchUpOf(view, cfg, reportedBuckets.current, lastNoteAt.current, nowMs)
+          ? progressCatchUpOf(effectiveView, cfg, reportedBuckets.current, lastNoteAt.current, nowMs)
           : null
         var chosen = plan === null ? catchUp : plan
         if (chosen === null) return
-        var snapshot = progressEntryOf(view, cfg, t, entries, activeUiLang(), { catchUp: catchUp !== null })
+        var snapshot = progressEntryOf(view, cfg, t, entries, activeUiLang(), { catchUp: catchUp !== null, historyEntry: progressNote })
         // 这一档里一个事件都没有（在等用户回答、在等审批、或长命令没吐字）就不记：
         // 之前会每 10 分钟写一条「这段时间没有新输出」，人不在这边时全是噪音。
         if (!snapshot || snapshot.events === 0) return
         reportedBuckets.current[chosen.key] = true
-        requestProgress(sessionId, snapshot).then(function () {
+        requestProgress(sessionId, snapshot).then(function (ok) {
+          if (!ok) {
+            delete reportedBuckets.current[chosen.key]
+            retryProgressSoon()
+            return
+          }
           // 这一条已经写完（模型摘要也生成好了），重读一次让最新进展上屏。
           setNoteRevision(function (value) { return value + 1 })
         }).catch(function () {
-          // 失败不重试；下一个间隔继续。
+          delete reportedBuckets.current[chosen.key]
+          retryProgressSoon()
         })
         // progressNote：整页刷新后历史要晚一拍才读到，补记得等它把 lastNoteAt 填上；
         // 值变了才会重跑这条 effect，没漏档时 progressDueOf / progressCatchUpOf 都会先拦住。
-      }, [progressBucket, sessionId, view.turn, view.lastReplyAt, resumeTick, progressNote])
+      }, [progressBucket, sessionId, view.turn, view.lastReplyAt, resumeTick, progressNote, progressRetryTick])
 
       // 后台任务有活动时，按同一间隔往「会话回顾」写一条进度：
       // 读它的最新一行输出，按任务起点分档，同一次运行同一档只写一次。
@@ -3033,16 +3289,33 @@ window.__ModuleLoader__.load({
           }
         }
         if (!hasSomething) return
-        var entry = jobProgressEntryOf(liveJobs, view, cfg, t, activeUiLang(), now, turnGoalOf(entries, view.turn))
+        // 任务可能从更早的轮次开始；用它的起点找 origin turn，目标/轮次都挂那里，
+        // 不能拿「当前轮」冒充，否则跨轮任务会被拆组、摘要也会解释错目标。
+        var jobStart = 0
+        for (var startIndex = 0; startIndex < liveJobs.length; startIndex += 1) {
+          if (liveJobs[startIndex].startedAt > 0 && (jobStart === 0 || liveJobs[startIndex].startedAt < jobStart)) jobStart = liveJobs[startIndex].startedAt
+        }
+        var jobTurn = jobStart > 0 ? turnAtTime(entries, jobStart) : 0
+        if (jobTurn < 1) jobTurn = view.turn
+        var jobStartedAt = turnStartedAtOf(entries, jobTurn) || view.startedAt
+        var entry = jobProgressEntryOf(liveJobs, view, cfg, t, activeUiLang(), now, turnGoalOf(entries, jobTurn), jobTurn, jobStartedAt)
         if (entry === null) return
         var key = entry.turn + ':' + entry.anchor + ':' + entry.bucket
         if (reportedJobs.current[key] === true) return
         reportedJobs.current[key] = true
         lastJobProgressAt.current = now
-        requestProgress(sessionId, entry).catch(function () {
-          // 失败不重试；下一次有新输出再记。
+        requestProgress(sessionId, entry).then(function (ok) {
+          if (!ok) {
+            delete reportedJobs.current[key]
+            lastJobProgressAt.current = 0
+            retryProgressSoon()
+          }
+        }).catch(function () {
+          delete reportedJobs.current[key]
+          lastJobProgressAt.current = 0
+          retryProgressSoon()
         })
-      }, [jobsActivityKey, sessionId, view.turn, cfg.jobs, cfg.progress, cfg.stallMs])
+      }, [jobsActivityKey, sessionId, view.turn, view.running, view.awaiting, cfg.jobs, cfg.progress, cfg.stallMs, progressRetryTick])
 
       // 轮次结束后去 Host 要一次语义摘要。Host 侧按 minTurns / cooldown /
       // similarity 决定是否真的调用模型；这里只按轮次去重。
@@ -3439,6 +3712,62 @@ window.__ModuleLoader__.load({
       return 's:' + item.seq
     }
 
+    /**
+     * 「审阅」条目里同一轮连续给出完全相同的建议时，只留最新一条并在行上标 ×N；
+     * 不同建议会断开，进度/摘要等非审阅条目不影响审阅的连续性（也不被删掉）。
+     * 调用方按轮分组，所以不会跨轮合并。返回的是显示顺序的新数组，代表条目上带
+     * `foldCount` / `foldFirstStep` / `foldLastStep`；原始记录仍在 Host 和详情里。
+     */
+    function foldReviewAdvice(entries) {
+      var list = Array.isArray(entries) ? entries : []
+      // 每次重算先清掉旧的折标记：筛选/排序切换后，同一条可能不再是“最新”。
+      for (var resetIndex = 0; resetIndex < list.length; resetIndex += 1) {
+        var resetItem = list[resetIndex]
+        if (!resetItem || resetItem.kind !== 'advisor') continue
+        delete resetItem.foldCount
+        delete resetItem.foldFirstStep
+        delete resetItem.foldLastStep
+      }
+      var groups = []
+      var current = null
+      for (var index = 0; index < list.length; index += 1) {
+        var item = list[index]
+        if (!item || item.kind !== 'advisor') continue
+        var text = typeof item.summary === 'string' ? item.summary.trim() : ''
+        if (text === '') { current = null; continue }
+        if (current !== null && current.text === text) {
+          current.items.push(item)
+        } else {
+          current = { text: text, items: [item] }
+          groups.push(current)
+        }
+      }
+      var drop = {}
+      for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+        var group = groups[groupIndex]
+        if (group.items.length < 2) continue
+        var latest = group.items[0]
+        var firstStep = group.items[0].step || 0
+        var lastStep = firstStep
+        for (var memberIndex = 0; memberIndex < group.items.length; memberIndex += 1) {
+          var member = group.items[memberIndex]
+          var at = typeof member.at === 'number' ? member.at : 0
+          var latestAt = typeof latest.at === 'number' ? latest.at : 0
+          if (at > latestAt || (at === latestAt && (member.step || 0) > (latest.step || 0))) latest = member
+          var step = member.step || 0
+          if (firstStep === 0 || (step > 0 && step < firstStep)) firstStep = step
+          if (step > lastStep) lastStep = step
+        }
+        latest.foldCount = group.items.length
+        latest.foldFirstStep = firstStep
+        latest.foldLastStep = lastStep
+        for (var dropIndex = 0; dropIndex < group.items.length; dropIndex += 1) {
+          if (group.items[dropIndex] !== latest) drop[recapItemKey(group.items[dropIndex])] = true
+        }
+      }
+      return list.filter(function (item) { return drop[recapItemKey(item)] !== true })
+    }
+
     function recapGroupTime(group, t) {
       var last = formatRecapTime(group.lastAt)
       if (last === '') return ''
@@ -3593,10 +3922,12 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       useEffect(function () {
-        if (initialFilter !== undefined && RECAP_KINDS.indexOf(initialFilter) !== -1) {
-          setKinds([initialFilter])
-          setOpenKey(null)
-        }
+        // 父级传的是 kinds 数组（'summary'/'progress'/'pending'/'review'），
+        // 也可能传单个字符串；两种都规整。之前只认字符串，数组永远被跳过，
+        // 从行上「›」跳进来时面板还停在旧筛选，目标轮直接被隐藏。
+        if (initialFilter === undefined || initialFilter === null) return
+        setKinds(normalizeKinds(initialFilter))
+        setOpenKey(null)
       }, [initialFilter, initialFilterRevision])
 
       // 跳转时重读一次：行上刚拿到的摘要/进度可能比 30 秒轮询更新，面板不重读
@@ -3653,7 +3984,16 @@ window.__ModuleLoader__.load({
       var items = state.items
       var groups = groupRecapEntries(items, order)
       var showPending = kinds.indexOf('pending') !== -1
+      // 「待跟进」是轮次级筛选：只勾它时，组内的摘要/进度都要留下，否则
+      // pendingCount 明明大于 0，列表却因为行类型全被滤掉而显示「没有待跟进」。
+      var onlyPending = showPending
+        && kinds.indexOf('summary') === -1
+        && kinds.indexOf('progress') === -1
+        && kinds.indexOf('review') === -1
       function showKinds(item) {
+        // 「只看待跟进」时别把未勾选的审阅条目也带进来：审阅默认不打扰，
+        // 组头/计数里出现它而 pill 没亮，筛选语义就自相矛盾了。
+        if (onlyPending) return item.kind !== 'advisor'
         if (item.kind === 'progress') return kinds.indexOf('progress') !== -1
         if (item.kind === 'advisor') return kinds.indexOf('review') !== -1
         return kinds.indexOf('summary') !== -1
@@ -3698,6 +4038,7 @@ window.__ModuleLoader__.load({
         if (showPending && !pending) continue
         var entries = group.entries.filter(function (item) { return showKinds(item) })
         if (entries.length === 0) continue
+        var rawEntryCount = entries.length
         var shownProgress = 0
         var shownSummary = 0
         var shownReview = 0
@@ -3706,6 +4047,8 @@ window.__ModuleLoader__.load({
           else if (entries[entryIndex].kind === 'advisor') shownReview += 1
           else shownSummary += 1
         }
+        // 连续同一条建议只占一行（×N）；计数仍按原始条目，筛选 pill 的数字不会缩水。
+        entries = foldReviewAdvice(entries)
         visibleGroups.push({
           key: group.key,
           turn: group.turn,
@@ -3717,7 +4060,7 @@ window.__ModuleLoader__.load({
           shownReview: shownReview,
           pending: pending,
         })
-        visibleCount += entries.length
+        visibleCount += rawEntryCount
       }
 
       var newestKey = ''
@@ -3838,7 +4181,16 @@ window.__ModuleLoader__.load({
           : ''
         var summary = typeof item.summary === 'string' ? item.summary.trim() : ''
         var lines = typeof item.summary === 'string' ? item.summary.split('\n').length : 0
+        var repeatCount = typeof item.foldCount === 'number' ? item.foldCount : 0
+        var firstStep = typeof item.foldFirstStep === 'number' ? item.foldFirstStep : 0
+        var lastStep = typeof item.foldLastStep === 'number' ? item.foldLastStep : 0
         return h('div', { key: 'detail', className: 'wdxh-detail' }, [
+          repeatCount > 1
+            ? h('p', { key: 'repeat', className: 'wdxh-line' }, [
+                h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapReviewRepeat', '重复')),
+                trf(t, 'panel.recapReviewRepeatDetail', { count: repeatCount, first: firstStep, last: lastStep }, repeatCount + ' 次 · 第 ' + firstStep + '–' + lastStep + ' 步'),
+              ])
+            : null,
           // 行内折叠成一行后，展开时行里就是全文；这里只补行数和元信息。
           lines > 1 ? h('p', { key: 'lines', className: 'wdxh-line wdxh-adviceMeta' },
             trf(t, 'panel.recapReviewLines', { count: lines }, '共 ' + lines + ' 行')) : null,
@@ -3894,6 +4246,9 @@ window.__ModuleLoader__.load({
               className: isAdvisor && !open ? 'wdxp-rowText wdxp-rowTextClamp' : 'wdxp-rowText',
             }, item.summary),
             h('span', { key: 'meta', className: 'wdxp-rowMetaCol' }, [
+              isAdvisor && typeof item.foldCount === 'number' && item.foldCount > 1
+                ? h('span', { key: 'fold', className: 'wdxh-repeat' }, '×' + item.foldCount)
+                : null,
               h('span', { key: 'time', className: 'wdxp-rowMeta' }, formatRecapTime(item.at)),
               interval !== '' ? h('span', { key: 'interval', className: 'wdxp-rowInterval' }, interval) : null,
             ]),
@@ -4292,6 +4647,48 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 连续多次「顾问审阅没有意见」在日志里是同样的一行，占地方又没信息。
+     * 把同一个 turn 内、中间没有「真建议 / 失败」打断的连续 no-concerns 折成一组：
+     * `items` 是最新在前的原始列表；返回 `groups`（每条含按时间正序的 items、
+     * 最新一条 `newest`、稳定 key）和需要隐藏的成员 id（`folded`）。
+     */
+    function foldNoConcerns(items) {
+      var list = Array.isArray(items) ? items : []
+      var groups = []
+      var streak = null
+      for (var index = list.length - 1; index >= 0; index -= 1) {
+        var item = list[index]
+        if (!item || typeof item !== 'object') { streak = null; continue }
+        var noConcerns = item.kind === 'advisor' && item.event === 'skip' && item.noConcerns === true
+        if (noConcerns === true) {
+          if (streak !== null && streak.turn === item.turn) {
+            streak.items.push(item)
+          } else {
+            streak = { turn: item.turn, items: [item] }
+            groups.push(streak)
+          }
+          continue
+        }
+        // 真正的建议或失败才打断连续；wait/ready/摘要/进度不打断。
+        if (item.kind === 'advisor' && (item.event === 'done' || item.event === 'error')) streak = null
+      }
+      var merged = []
+      var folded = []
+      for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+        var group = groups[groupIndex]
+        if (group.items.length < 2) continue
+        group.newest = group.items[group.items.length - 1]
+        // 用最老一条的 id 做 key：新审阅加入时展开状态不会丢。
+        group.key = 'fold-' + group.items[0].id
+        merged.push(group)
+        for (var memberIndex = 0; memberIndex < group.items.length - 1; memberIndex += 1) {
+          folded.push(group.items[memberIndex].id)
+        }
+      }
+      return { groups: merged, folded: folded }
+    }
+
+    /**
      * 右侧面板里的「日志」区：摘要、进度、顾问审阅每次「触发 / 跳过 / 失败」都按时间列出来。
      *
      * 数据来自 Host 的 `/api/wdx-relief/trace`（内存环形缓冲，进程重启即清空）。
@@ -4301,31 +4698,22 @@ window.__ModuleLoader__.load({
       var sessionId = props.sessionId
       var t = props.t
       var aliveRef = useRef(true)
-      var [state, setState] = useState({ status: 'loading', items: [], error: '' })
+      var [state, setState] = useState({ status: 'loading', items: [], error: '', stats: null })
       var [advisorInfo, setAdvisorInfo] = useState(null)
       var [notice, setNotice] = useState('')
+      // 折叠的「连续没有意见」组默认收起；key 是最老一条的 id，新审阅加入不会丢掉展开状态。
+      var [openGroups, setOpenGroups] = useState({})
+      // 输入结构默认收起：只在排查时展开，避免又把右栏占满。
+      var [showStructure, setShowStructure] = useState(false)
 
-      /** 一次日志读取；404 说明 Host 还没加载这条路由，别裸露成 HTTP 错误。 */
+      /** 一次日志读取；和顾问路由共用同一套 origin 兜底与超时（404 会被识别）。 */
       async function requestTrace(body) {
-        var response = await fetch(TRACE_PATH, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body || {}),
-        })
-        var payload = await readRouteJson(response)
-        if (!payload || payload.ok !== true) {
-          var failure = payload && payload.error ? payload.error : {}
-          throw new Error(typeof failure.message === 'string' && failure.message !== ''
-            ? failure.message
-            : ('HTTP ' + response.status))
-        }
-        return payload.data || {}
+        return await requestRouteJson(TRACE_PATH, body)
       }
 
       function failureText(error) {
         if (error && error.code === 'route-missing') {
-          return tr(t, 'btw.routeMissing', '旁问路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。')
+          return tr(t, 'trace.routeMissing', '日志路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。')
         }
         var detail = error && error.message ? String(error.message) : String(error)
         return tr(t, 'trace.error', '日志读取失败') + ' · ' + detail
@@ -4333,21 +4721,24 @@ window.__ModuleLoader__.load({
 
       async function load(silent) {
         if (!sessionId) {
-          setState({ status: 'empty', items: [], error: '' })
+          setState({ status: 'empty', items: [], error: '', stats: null })
           return
         }
-        if (!silent) setState(function (previous) { return { status: previous.items.length === 0 ? 'loading' : previous.status, items: previous.items, error: '' } })
+        if (!silent) setState(function (previous) { return { status: previous.items.length === 0 ? 'loading' : previous.status, items: previous.items, error: '', stats: previous.stats } })
         var items = []
+        var stats = null
         var failure = ''
         try {
           var data = await requestTrace({ sessionId: sessionId, limit: 200 })
           items = Array.isArray(data.items) ? data.items : []
+          stats = data.stats !== null && typeof data.stats === 'object' ? data.stats : null
         } catch (error) {
           failure = failureText(error)
         }
         var advisorData = null
         try {
-          advisorData = await requestAdvisor({})
+          // 只要状态行（开关/间隔/有没有选模型），不要让 5 秒轮询把模型目录也读一遍。
+          advisorData = await requestAdvisor({ action: 'status', sessionId: sessionId })
         } catch (error) {
           advisorData = null
         }
@@ -4355,16 +4746,19 @@ window.__ModuleLoader__.load({
         if (advisorData !== null) setAdvisorInfo(advisorData)
         if (failure !== '') {
           setState(function (previous) {
-            return { status: previous.items.length === 0 ? 'error' : previous.status, items: previous.items, error: failure }
+            return { status: previous.items.length === 0 ? 'error' : previous.status, items: previous.items, error: failure, stats: previous.stats }
           })
           return
         }
-        setState({ status: items.length === 0 ? 'empty' : 'ready', items: items, error: '' })
+        setState({ status: items.length === 0 ? 'empty' : 'ready', items: items, error: '', stats: stats })
       }
 
       useEffect(function () {
         aliveRef.current = true
         setNotice('')
+        // 切会话时别让顶部顾问状态保留上一个会话的值；第一次 status 回来后再填。
+        setAdvisorInfo(null)
+        setState({ status: 'loading', items: [], error: '', stats: null })
         void load(false)
         var timer = setInterval(function () { void load(true) }, 5000)
         return function () {
@@ -4374,6 +4768,7 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       async function clearLog() {
+        if (!sessionId) return
         var removed = 0
         try {
           var data = await requestTrace({ sessionId: sessionId, clear: true })
@@ -4385,7 +4780,7 @@ window.__ModuleLoader__.load({
         }
         if (!aliveRef.current) return
         setNotice(trf(t, 'trace.cleared', { count: removed }, '已清空 ' + removed + ' 条记录'))
-        setState({ status: 'empty', items: [], error: '' })
+        setState(function (previous) { return { status: 'empty', items: [], error: '', stats: previous.stats } })
       }
 
       function clockOf(ms) {
@@ -4400,8 +4795,160 @@ window.__ModuleLoader__.load({
         if (advisorInfo.enabled !== true) return tr(t, 'trace.advisorOff', '顾问：关闭')
         var selected = advisorInfo.selected
         if (!selected || typeof selected.model !== 'string' || selected.model === '') return tr(t, 'trace.advisorNoModel', '顾问：没选模型')
+        if (selected.sameAsMain === true) return tr(t, 'trace.advisorSameMain', '顾问：与主模型相同，不会审阅')
         return trf(t, 'trace.advisorOn', { interval: advisorInfo.interval }, '顾问：开 · 每 ' + advisorInfo.interval + ' 步审一次')
       }
+
+      /** token / 字符的统一紧凑显示；title 里保留精确值。 */
+      function tokenCount(value) {
+        var number = Number(value)
+        if (!Number.isFinite(number) || number < 0) return '—'
+        if (number >= 1000000) return (number / 1000000).toFixed(1).replace(/\.0$/, '') + 'M'
+        if (number >= 1000) return (number / 1000).toFixed(1).replace(/\.0$/, '') + 'k'
+        return String(Math.round(number))
+      }
+
+      /** TTFT 统一用秒、保留一位小数（0.9 s / 2.1 s），不混用 ms。 */
+      function formatTtft(ms) {
+        if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return '—'
+        return (Math.max(0, Number(ms)) / 1000).toFixed(1) + ' s'
+      }
+
+      function statCell(key, label, value, exact) {
+        // exact 既可以是精确数字（输入/输出），也可以是整段说明（缓存读/写、TTFT）。
+        var title = typeof exact === 'number'
+          ? String(Math.round(exact))
+          : (typeof exact === 'string' && exact !== '' ? exact : undefined)
+        return h('span', {
+          key: key,
+          className: 'wdxl-statCell',
+          title: title,
+        }, [
+          h('span', { key: 'k', className: 'wdxl-statKey' }, label),
+          h('span', { key: 'v', className: 'wdxl-statVal' }, value),
+        ])
+      }
+
+      function statCard(label, stats, key) {
+        var known = stats.usageCalls > 0
+        var model = stats.provider !== '' && stats.model !== ''
+          ? stats.provider + '/' + stats.model
+          : (stats.model !== '' ? stats.model : '—')
+        var calls = trf(t, 'trace.statsCalls', { count: stats.calls }, '调用 ' + stats.calls + ' 次')
+          + (stats.errors > 0 ? ' · ' + trf(t, 'trace.statsErrors', { count: stats.errors }, '失败 ' + stats.errors) : '')
+        // 这些 provider 只产生缓存读取、不写入；只展示读取，避免「读 / 写」的歧义。
+        var cache = known ? tokenCount(stats.cacheReadTokens) : '—'
+        var cacheExact = known ? String(stats.cacheReadTokens) : undefined
+        var ttft = formatTtft(stats.avgTtftMs)
+        var tps = stats.tokensPerSecond !== null && stats.tokensPerSecond !== undefined
+          ? stats.tokensPerSecond.toFixed(1)
+          : '—'
+        var cells = [
+          statCell('input', tr(t, 'trace.statsInput', '输入'), known ? tokenCount(stats.inputTokens) : '—', known ? stats.inputTokens : undefined),
+          statCell('output', tr(t, 'trace.statsOutput', '输出'), known ? tokenCount(stats.outputTokens) : '—', known ? stats.outputTokens : undefined),
+          statCell('cache', tr(t, 'trace.statsCache', '缓存读'), cache, cacheExact),
+          statCell('ttft', tr(t, 'trace.statsTtft', 'TTFT'), ttft, tr(t, 'trace.statsTtftHint', '平均首 token 时间（TTFT）')),
+          statCell('tps', tr(t, 'trace.statsTps', 'tok/s'), tps),
+        ]
+        if (stats.reasoningTokens > 0) {
+          cells.push(statCell('reasoning', tr(t, 'trace.statsReasoning', '推理'), tokenCount(stats.reasoningTokens), stats.reasoningTokens))
+        }
+        return h('div', { key: key, className: 'wdxl-stat' }, [
+          h('div', { key: 'head', className: 'wdxl-statHead' }, [
+            h('span', { key: 'label', className: 'wdxl-statLabel' }, label),
+            h('span', { key: 'model', className: 'wdxl-statModel', title: model }, model),
+            h('span', { key: 'calls', className: 'wdxl-statCalls' }, calls),
+          ]),
+          h('div', { key: 'grid', className: 'wdxl-statGrid' }, cells),
+        ])
+      }
+
+      function blockTypesText(blocks) {
+        var parts = []
+        for (var name in blocks) {
+          if (Object.prototype.hasOwnProperty.call(blocks, name)) parts.push(name + '×' + blocks[name])
+        }
+        return parts.join(' ')
+      }
+
+      function structureSection(label, structure, key) {
+        if (!structure) return null
+        var msgs = Array.isArray(structure.messages) ? structure.messages : []
+        var tools = structure.tools || { count: 0, names: [], omitted: 0, chars: 0 }
+        var toolNames = Array.isArray(tools.names) ? tools.names : []
+        var params = structure.params || {}
+        var summary = trf(t, 'trace.structureMessages', { count: structure.messageCount }, '消息 ' + structure.messageCount + ' 条')
+          + ' · ' + trf(t, 'trace.structureSystem', { count: tokenCount(structure.systemChars) }, '系统 ' + tokenCount(structure.systemChars) + ' 字')
+          + ' · ' + trf(t, 'trace.structureChars', { count: tokenCount(structure.totalChars) }, '总字符 ' + tokenCount(structure.totalChars))
+          + (tools.count > 0 ? ' · ' + trf(t, 'trace.structureTools', { count: tools.count }, '工具 ' + tools.count + ' 个') : '')
+        var paramText = (params.temperature !== null ? '温度 ' + params.temperature : '温度 —')
+          + ' · max ' + (params.maxTokens !== null ? tokenCount(params.maxTokens) : '—')
+          + ' · reasoning ' + (params.reasoningEffort !== '' ? params.reasoningEffort : '—')
+        var historyText = structure.toolHistory && (structure.toolHistory.tools > 0 || structure.toolHistory.updates > 0)
+          ? 'toolHistory：' + structure.toolHistory.tools + ' 个工具 · ' + structure.toolHistory.updates + ' 次变更'
+          : ''
+        return h('div', { key: 'structure-' + key, className: 'wdxl-structureKind' }, [
+          h('div', { key: 'head', className: 'wdxl-structureHead' }, [
+            h('strong', { key: 'label' }, label),
+            h('span', { key: 'model' }, structure.provider !== '' ? structure.provider + '/' + structure.model : structure.model || '—'),
+          ]),
+          h('div', { key: 'summary', className: 'wdxl-detail' }, summary),
+          h('div', { key: 'params', className: 'wdxl-detail' }, paramText),
+          msgs.length > 0 ? h('div', { key: 'msgs', className: 'wdxl-structureMsgs' }, msgs.map(function (message) {
+            var types = blockTypesText(message.blocks || {})
+            return h('div', { key: 'msg-' + key + '-' + message.index, className: 'wdxl-structureMsg' }, [
+              h('div', { key: 'head', className: 'wdxl-structureMsgHead' }, '#' + message.index + ' ' + message.role
+                + ' · ' + tokenCount(message.chars) + ' 字'
+                + (types !== '' ? ' · ' + types : '')
+                + (message.tools ? ' · ' + message.tools : '')),
+              message.preview ? h('div', { key: 'preview', className: 'wdxl-structurePreview', title: message.preview }, message.preview) : null,
+            ])
+          })) : null,
+          structure.omitted > 0
+            ? h('div', { key: 'omitted', className: 'wdxl-detail' }, trf(t, 'trace.structureMore', { count: structure.omitted }, '还有 ' + structure.omitted + ' 条未展示'))
+            : null,
+          tools.count > 0
+            ? h('div', { key: 'tools', className: 'wdxl-detail' }, trf(t, 'trace.structureToolList', {
+                names: toolNames.join(', ') + (tools.omitted > 0 ? ' …' : ''),
+              }, '工具：' + toolNames.join(', ') + (tools.omitted > 0 ? ' …' : '')))
+            : null,
+          historyText !== '' ? h('div', { key: 'history', className: 'wdxl-detail' }, historyText) : null,
+        ])
+      }
+
+      var stats = state.stats
+      var mainStats = stats && stats.main && stats.main.calls > 0 ? stats.main : null
+      var advisorStats = stats && stats.advisor && stats.advisor.calls > 0 ? stats.advisor : null
+      // 摘要/进度也是真实模型调用；只记主力 + 顾问会让「只有摘要」的会话看不到任何用量。
+      var summaryStats = stats && stats.summary && stats.summary.calls > 0 ? stats.summary : null
+      var statsBlock = (mainStats || advisorStats || summaryStats)
+        ? h('div', { key: 'stats', className: 'wdxl-stats' }, [
+            mainStats ? statCard(tr(t, 'trace.statsMain', '主力模型'), mainStats, 'main') : null,
+            summaryStats ? statCard(tr(t, 'trace.statsSummary', '摘要/进度模型'), summaryStats, 'summary') : null,
+            advisorStats ? statCard(tr(t, 'trace.statsAdvisor', '顾问模型'), advisorStats, 'advisor') : null,
+          ])
+        : null
+      var input = stats && stats.input ? stats.input : null
+      var hasStructure = Boolean(input && (input.main || input.advisor || input.summary))
+      var structureToggle = hasStructure
+        ? h('button', {
+            key: 'structure-toggle',
+            type: 'button',
+            className: 'wdxl-structureToggle',
+            'aria-expanded': showStructure,
+            onClick: function () { setShowStructure(!showStructure) },
+          }, [
+            h('span', { key: 'label' }, tr(t, 'trace.structureTitle', '输入结构（最近一次）')),
+            CHEVRON ? h(CHEVRON, { key: 'chevron', className: 'wdxl-chevron' + (showStructure ? ' wdxl-chevronOpen' : '') }) : null,
+          ])
+        : null
+      var structureBody = hasStructure && showStructure
+        ? h('div', { key: 'structure', className: 'wdxl-structure' }, [
+            input.main ? structureSection(tr(t, 'trace.statsMain', '主力模型'), input.main, 'main') : null,
+            input.summary ? structureSection(tr(t, 'trace.statsSummary', '摘要/进度模型'), input.summary, 'summary') : null,
+            input.advisor ? structureSection(tr(t, 'trace.statsAdvisor', '顾问模型'), input.advisor, 'advisor') : null,
+          ])
+        : null
 
       var items = state.items
       var kindLabel = function (kind) {
@@ -4419,6 +4966,49 @@ window.__ModuleLoader__.load({
         return tr(t, 'trace.event.' + event, fallback)
       }
 
+      /** 一条日志的正文，普通行和折叠展开的成员共用。 */
+      function rowContent(item) {
+        var meta = []
+        if (item.turn > 0) meta.push(trf(t, 'trace.meta.turnStep', { turn: item.turn, step: item.step || 0 }, '第 ' + item.turn + ' 轮 · 第 ' + (item.step || 0) + ' 步'))
+        if (item.model) meta.push(item.model)
+        if (item.durationMs > 0) meta.push(formatDuration(item.durationMs, t))
+        // 模型只留 meta 这一处；历史条目 + 新条目都可能在 detail 末尾又带一遍。
+        var detail = typeof item.detail === 'string' ? item.detail : ''
+        if (item.model && detail !== '') {
+          detail = detail.split(' · ').filter(function (part) { return part !== item.model }).join(' · ')
+        }
+        return [
+          h('div', { key: 'head', className: 'wdxl-head' }, [
+            h('span', { key: 'kind', className: 'wdxl-kind', 'data-kind': item.kind }, kindLabel(item.kind)),
+            h('span', { key: 'event', className: 'wdxl-badge', 'data-event': item.event }, eventLabel(item.event)),
+            h('span', { key: 'time', className: 'wdxl-time' }, clockOf(item.at)),
+          ]),
+          h('div', { key: 'text', className: 'wdxl-text' + (item.event === 'error' ? ' wdxl-eventError' : '') }, item.text),
+          detail !== '' ? h('div', { key: 'detail', className: 'wdxl-detail' }, detail) : null,
+          meta.length > 0 ? h('div', { key: 'meta', className: 'wdxl-detail' }, meta.join(' · ')) : null,
+        ]
+      }
+
+      var folded = foldNoConcerns(items)
+      var groupAt = {}
+      var hidden = {}
+      for (var groupIndex = 0; groupIndex < folded.groups.length; groupIndex += 1) {
+        groupAt[folded.groups[groupIndex].newest.id] = folded.groups[groupIndex]
+      }
+      for (var foldedIndex = 0; foldedIndex < folded.folded.length; foldedIndex += 1) {
+        hidden[folded.folded[foldedIndex]] = true
+      }
+      function toggleGroup(key) {
+        setOpenGroups(function (previous) {
+          var next = {}
+          for (var name in previous) {
+            if (Object.prototype.hasOwnProperty.call(previous, name)) next[name] = previous[name]
+          }
+          next[key] = previous[key] !== true
+          return next
+        })
+      }
+
       var list = null
       if (state.status === 'loading') {
         list = h('p', { key: 'loading', className: 'wdxp-note' }, tr(t, 'trace.loading', '正在读取…'))
@@ -4430,20 +5020,34 @@ window.__ModuleLoader__.load({
           : tr(t, 'btw.noSession', '先打开一个会话'))
       } else {
         list = h('ul', { key: 'rows', className: 'wdxl-list' }, items.map(function (item) {
-          var meta = []
-          if (item.turn > 0) meta.push(trf(t, 'trace.meta.turnStep', { turn: item.turn, step: item.step || 0 }, '第 ' + item.turn + ' 轮 · 第 ' + (item.step || 0) + ' 步'))
-          if (item.model) meta.push(item.model)
-          if (item.durationMs > 0) meta.push(formatDuration(item.durationMs, t))
-          return h('li', { key: 'trace-' + item.id, className: 'wdxl-row' }, [
-            h('div', { key: 'head', className: 'wdxl-head' }, [
-              h('span', { key: 'kind', className: 'wdxl-kind', 'data-kind': item.kind }, kindLabel(item.kind)),
-              h('span', { key: 'event', className: 'wdxl-badge', 'data-event': item.event }, eventLabel(item.event)),
-              h('span', { key: 'time', className: 'wdxl-time' }, clockOf(item.at)),
-            ]),
-            h('div', { key: 'text', className: 'wdxl-text' + (item.event === 'error' ? ' wdxl-eventError' : '') }, item.text),
-            item.detail ? h('div', { key: 'detail', className: 'wdxl-detail' }, item.detail) : null,
-            meta.length > 0 ? h('div', { key: 'meta', className: 'wdxl-detail' }, meta.join(' · ')) : null,
-          ])
+          if (hidden[item.id] === true) return null
+          var group = groupAt[item.id]
+          if (group) {
+            var isOpen = openGroups[group.key] === true
+            return h('li', { key: group.key, className: 'wdxl-row wdxl-groupRow' }, [
+              h('button', {
+                key: 'toggle',
+                type: 'button',
+                className: 'wdxl-groupHead',
+                'aria-expanded': isOpen,
+                onClick: function () { toggleGroup(group.key) },
+              }, [
+                h('div', { key: 'head', className: 'wdxl-head' }, [
+                  h('span', { key: 'kind', className: 'wdxl-kind', 'data-kind': 'advisor' }, kindLabel('advisor')),
+                  h('span', { key: 'event', className: 'wdxl-badge', 'data-event': 'skip' }, eventLabel('skip')),
+                  h('span', { key: 'time', className: 'wdxl-time' }, clockOf(group.newest.at)),
+                  CHEVRON ? h(CHEVRON, { key: 'chevron', className: 'wdxl-chevron' + (isOpen ? ' wdxl-chevronOpen' : '') }) : null,
+                ]),
+                h('div', { key: 'summary', className: 'wdxl-text' }, trf(t, 'trace.noConcernsSummary', { count: group.items.length }, '连续 ' + group.items.length + ' 次没有意见（不写进会话）')),
+              ]),
+              isOpen
+                ? h('div', { key: 'body', className: 'wdxl-groupBody' }, group.items.slice().reverse().map(function (member) {
+                  return h('div', { key: 'member-' + member.id, className: 'wdxl-groupItem' }, rowContent(member))
+                }))
+                : null,
+            ])
+          }
+          return h('li', { key: 'trace-' + item.id, className: 'wdxl-row' }, rowContent(item))
         }))
       }
 
@@ -4453,12 +5057,15 @@ window.__ModuleLoader__.load({
             advisorStatusText(),
             trf(t, 'trace.count', { count: items.length }, '共 ' + items.length + ' 条'),
           ].filter(function (part) { return part !== '' }).join(' · ')),
-          h('button', {
-            key: 'clear',
-            type: 'button',
-            className: 'wdxp-link wdxl-spacer',
-            onClick: function () { void clearLog() },
-          }, tr(t, 'trace.clear', '清空')),
+          // 清空按会话清；没有会话时不给按钮，避免把别的会话的记录一起清掉。
+          sessionId
+            ? h('button', {
+                key: 'clear',
+                type: 'button',
+                className: 'wdxp-link wdxl-spacer',
+                onClick: function () { void clearLog() },
+              }, tr(t, 'trace.clear', '清空'))
+            : h('span', { key: 'spacer', className: 'wdxl-spacer' }),
           h('button', {
             key: 'refresh',
             type: 'button',
@@ -4467,6 +5074,9 @@ window.__ModuleLoader__.load({
           }, tr(t, 'trace.refresh', '刷新')),
         ]),
         h('p', { key: 'hint', className: 'wdxp-note' }, tr(t, 'trace.hint', '') + (notice !== '' ? ' · ' + notice : '')),
+        statsBlock,
+        structureToggle,
+        structureBody,
         list,
       ])
     }
@@ -4689,6 +5299,7 @@ window.__ModuleLoader__.load({
         choiceField('verbosity', VERBOSITY_OPTIONS, 'low'),
         { field: 'actionable', format: booleanText, parse: parseBoolean },
         { field: 'eli5', format: booleanText, parse: parseBoolean },
+        { field: 'potatoSister', format: booleanText, parse: parseBoolean },
         {
           field: 'style',
           format: function (value) {
@@ -4733,6 +5344,7 @@ window.__ModuleLoader__.load({
           verbosity: model.field('verbosity'),
           actionable: model.field('actionable'),
           eli5: model.field('eli5'),
+          potatoSister: model.field('potatoSister'),
           style: model.field('style'),
           customInstructions: model.field('customInstructions'),
           toolRepair: model.field('toolRepair'),
@@ -4776,7 +5388,7 @@ window.__ModuleLoader__.load({
           title: props.title,
           badge: props.badge,
           description: props.description,
-          overridden: field.overridden === true,
+          overridden: field.overridden === true && typeof props.onReset === 'function',
           onReset: props.onReset,
         }),
         SWITCH
@@ -4803,6 +5415,17 @@ window.__ModuleLoader__.load({
       var options = props.options
       var selected = options.filter(function (option) { return option.id === props.value })[0] || options[0]
       var disabled = props.disabled === true
+      // 宿主 Menu 只认 `label`（ReactNode）；本字段的选项历史上只写了 `text`，
+      // 直接传进去菜单能开、每行却都是空白。这里统一补一层 `label`，
+      // 触发按钮继续优先用 `text`（纯字符串，不会被当成节点拼接）。
+      var menuItems = options.map(function (option) {
+        return {
+          id: option.id,
+          label: option.label !== undefined
+            ? option.label
+            : (option.text !== undefined ? option.text : option.id),
+        }
+      })
       var anchor = h('button', {
         type: 'button',
         className: 'wdxs-select',
@@ -4821,7 +5444,7 @@ window.__ModuleLoader__.load({
             key: 'menu',
             open: open,
             onClose: function () { setOpen(false) },
-            items: options,
+            items: menuItems,
             selectedId: props.value,
             onSelect: function (id) {
               setOpen(false)
@@ -4838,7 +5461,10 @@ window.__ModuleLoader__.load({
             disabled: disabled,
             onChange: function (event) { props.onChange(event.target.value) },
           }, options.map(function (option) {
-            return h('option', { key: option.id, value: option.id }, option.label)
+            return h('option', {
+              key: option.id,
+              value: option.id,
+            }, option.text !== undefined ? option.text : (typeof option.label === 'string' ? option.label : option.id))
           }))
 
       return h('div', { className: 'wdxs-row' }, [
@@ -4938,6 +5564,39 @@ window.__ModuleLoader__.load({
       if (props.view === 'summary') return tr(t, 'settings.summary', '预测下一句，输入框上给一行进度；右侧面板按轮次看摘要、进度和待跟进，并可旁问且不污染上下文。')
 
       var useSettings = props.useSettings
+      // 顾问设置是会话级的；设置页没有 sessionId，用最近挂载的会话作为「当前会话」。
+      var initialAdvisorSession = typeof props.activeSession === 'function' ? props.activeSession() : ''
+      var advisorSessionState = useState(initialAdvisorSession)
+      var advisorSession = advisorSessionState[0]
+      var setAdvisorSession = advisorSessionState[1]
+      var advisorSessionRef = useRef(advisorSession)
+      advisorSessionRef.current = advisorSession
+      useEffect(function () {
+        if (typeof props.subscribeActiveSession !== 'function') return undefined
+        return props.subscribeActiveSession(function () {
+          var next = typeof props.activeSession === 'function' ? props.activeSession() : ''
+          setAdvisorSession(next)
+        })
+      }, [])
+      // 芯片/浮层写的是同一个 store；设置页订阅它，开关和下拉才不会落后于
+      // 刚刚在输入框旁做的选择。状态 payload 可能没有 groups，保留已有的目录。
+      useEffect(function () {
+        return advisorStatusStore.subscribe(function (changedSession) {
+          var target = advisorSessionRef.current
+          if (changedSession !== target) return
+          var payload = advisorStatusStore.lastPayload(target)
+          if (payload === null) return
+          setAdvisorModels(function (previous) {
+            if (previous && Array.isArray(previous.groups) && previous.groups.length > 0
+                && (!Array.isArray(payload.groups) || payload.groups.length === 0)) {
+              return Object.assign({}, payload, { groups: previous.groups })
+            }
+            return payload
+          })
+          setAdvisorModelsError(null)
+          setAdvisorModelsLoading(false)
+        })
+      }, [])
       var lineAdvancedState = useState(false)
       var toolAdvancedState = useState(false)
       var state = useSettings ? useSettings(function (s) { return s }) : undefined
@@ -4948,10 +5607,13 @@ window.__ModuleLoader__.load({
       var toolAdvanced = toolAdvancedState[0]
       var setToolAdvanced = toolAdvancedState[1]
       // 顾问模型目录：和输入框旁「顾问」芯片的选择共用同一份本地偏好，选完立即生效。
-      var advisorModelsState = useState(null)
+      // 会话自己的缓存（芯片/浮层已经拉过）先拿来用，避免打开设置页先闪一下
+      // Config 层的「无/关」；没有缓存才显示加载态。
+      var initialAdvisorModels = typeof initialAdvisorSession === 'string' && initialAdvisorSession !== '' ? advisorStatusStore.lastPayload(initialAdvisorSession) : null
+      var advisorModelsState = useState(initialAdvisorModels)
       var advisorModels = advisorModelsState[0]
       var setAdvisorModels = advisorModelsState[1]
-      var advisorModelsLoadingState = useState(true)
+      var advisorModelsLoadingState = useState(initialAdvisorModels === null)
       var advisorModelsLoading = advisorModelsLoadingState[0]
       var setAdvisorModelsLoading = advisorModelsLoadingState[1]
       var advisorModelsErrorState = useState(null)
@@ -4969,15 +5631,11 @@ window.__ModuleLoader__.load({
       var advisor = state.advisor || emptyField
       var advisorMode = state.advisorMode || emptyField
       var advisorInterval = state.advisorInterval || emptyField
-      // 顾问开关的真实状态在本地偏好里（设置页按的那一下），表单里的 `advisor`
-      // 可能还是 false。用表单判断会把「审阅间隔」锁成只读：开关是亮的，数字却改不动。
-      var advisorEnabled = advisorModels && typeof advisorModels.enabled === 'boolean'
-        ? advisorModels.enabled
-        : advisor.text === 'true'
       var defaultTab = state.defaultTab || emptyField
       var verbosity = state.verbosity || emptyField
       var actionable = state.actionable || emptyField
       var eli5 = state.eli5 || emptyField
+      var potatoSister = state.potatoSister || emptyField
       var style = state.style || emptyField
       var customInstructions = state.customInstructions || emptyField
       var toolRepair = state.toolRepair || emptyField
@@ -4985,6 +5643,15 @@ window.__ModuleLoader__.load({
       var toolRepairLang = state.toolRepairLang || emptyField
       var toolRepairMaxCorrections = state.toolRepairMaxCorrections || emptyField
       var toolRepairDebugLog = state.toolRepairDebugLog || emptyField
+
+      // 动作用当前真实会话；设置页的订阅可能晚一拍，不能拿旧 state 去改别的会话。
+      function currentAdvisorSession() {
+        if (typeof props.activeSession === 'function') {
+          var live = props.activeSession()
+          if (typeof live === 'string' && live !== '') return live
+        }
+        return advisorSessionRef.current
+      }
 
       function advisorErrorMessage(error) {
         if (error && error.code === 'route-missing') {
@@ -4995,12 +5662,27 @@ window.__ModuleLoader__.load({
 
       function loadAdvisorModels(attempt) {
         var tries = typeof attempt === 'number' ? attempt : 0
+        var target = advisorSessionRef.current
         setAdvisorModelsLoading(true)
-        requestAdvisor({ action: 'catalog' }).then(function (data) {
+        requestAdvisor({ action: 'catalog', sessionId: target }).then(function (data) {
+          if (advisorSessionRef.current !== target) return
+          // 设置页和芯片/浮层共用同一份会话状态：这里也写进 store，
+          // 否则从芯片改了模型，设置页还停在打开时的那份旧选择。
+          if (target !== '') advisorStatusStore.set(target, data)
           setAdvisorModels(data)
           setAdvisorModelsError(null)
           setAdvisorModelsLoading(false)
         }).catch(function (error) {
+          if (advisorSessionRef.current !== target) return
+          // 芯片/浮层可能已经有一份可用的目录；设置页自己拉失败时先用它，
+          // 不要只剩一行错误而看不到开关和已选模型。
+          var cached = target !== '' ? advisorStatusStore.lastPayload(target) : null
+          if (cached !== null) {
+            setAdvisorModels(cached)
+            setAdvisorModelsError(null)
+            setAdvisorModelsLoading(false)
+            return
+          }
           if (tries < 3) {
             setTimeout(function () { loadAdvisorModels(tries + 1) }, 700)
             return
@@ -5010,20 +5692,45 @@ window.__ModuleLoader__.load({
         })
       }
 
+      /**
+       * 顾问开关/模型是「按一下就生效」的会话级偏好：Host 写本地 advisor.json 的会话条目；
+       * 只有没有当前会话时改的默认层才通过 configEditor 写回插件 Config。
+       * 只有默认动作会写 Config；这类动作先保存设置页的暂存改动，否则外部写 Config
+       * 会让表单基线过期。会话动作只写本地 advisor.json，不需要先保存。
+       */
+      function flushPendingEdits() {
+        try {
+          var pending = typeof props.flushSettings === 'function' ? props.flushSettings() : true
+          return Promise.resolve(pending).catch(function () { return false })
+        } catch (error) {
+          return Promise.resolve(false)
+        }
+      }
+
       /** 「无」传空 provider/model；其它按 id 里的斜杠拆开。 */
       /** 开关按一下就生效：写 Host 的本地偏好，不依赖表单「保存」。 */
       function toggleAdvisor(next) {
-        setAdvisorModelsLoading(true)
-        requestAdvisor({ action: 'enable', enabled: next === true }).then(function (data) {
-          // 状态芯片读的是全局 store：设置页改完也要同步，否则芯片还显示旧状态。
-          advisorCatalogCache = data
-          advisorStatusStore.set(data)
-          setAdvisorModels(data)
-          setAdvisorModelsError(null)
-          setAdvisorModelsLoading(false)
-        }).catch(function (error) {
-          setAdvisorModelsError(advisorErrorMessage(error))
-          setAdvisorModelsLoading(false)
+        var target = currentAdvisorSession()
+        // 默认动作会写插件 Config，先保存暂存表单；会话动作只写本地，不需要。
+        var ready = target === '' ? flushPendingEdits() : true
+        Promise.resolve(ready).then(function (ok) {
+          if (!ok) {
+            setAdvisorModelsError(tr(t, 'settings.advisor.saveFirst', '先保存当前设置失败；请重试后再改顾问。'))
+            return
+          }
+          setAdvisorModelsLoading(true)
+          return requestAdvisor({ action: 'enable', enabled: next === true, sessionId: target }).then(function (data) {
+            // 这条会话的芯片状态要跟着更新；别的会话不动。
+            advisorStatusStore.set(target, data)
+            if (advisorSessionRef.current !== target) return
+            setAdvisorModels(data)
+            setAdvisorModelsError(data && data.persisted === false ? tr(t, 'settings.advisor.persistFailed', '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限。') : null)
+            setAdvisorModelsLoading(false)
+          }).catch(function (error) {
+            if (advisorSessionRef.current !== target) return
+            setAdvisorModelsError(advisorErrorMessage(error))
+            setAdvisorModelsLoading(false)
+          })
         })
       }
 
@@ -5032,22 +5739,59 @@ window.__ModuleLoader__.load({
         var slash = ref.indexOf('/')
         var provider = slash === -1 ? '' : ref.slice(0, slash)
         var model = slash === -1 ? '' : ref.slice(slash + 1)
-        setAdvisorModelsLoading(true)
-        requestAdvisor({ action: 'set', provider: provider, model: model }).then(function (data) {
-          advisorCatalogCache = data
-          advisorStatusStore.set(data)
-          setAdvisorModels(data)
-          setAdvisorModelsError(null)
-          setAdvisorModelsLoading(false)
-        }).catch(function (error) {
-          setAdvisorModelsError(advisorErrorMessage(error))
-          setAdvisorModelsLoading(false)
+        var target = currentAdvisorSession()
+        // 默认动作会写插件 Config，先保存暂存表单；会话动作只写本地，不需要。
+        var ready = target === '' ? flushPendingEdits() : true
+        Promise.resolve(ready).then(function (ok) {
+          if (!ok) {
+            setAdvisorModelsError(tr(t, 'settings.advisor.saveFirst', '先保存当前设置失败；请重试后再改顾问。'))
+            return
+          }
+          setAdvisorModelsLoading(true)
+          return requestAdvisor({ action: 'set', provider: provider, model: model, sessionId: target }).then(function (data) {
+            advisorStatusStore.set(target, data)
+            if (advisorSessionRef.current !== target) return
+            setAdvisorModels(data)
+            setAdvisorModelsError(data && data.persisted === false ? tr(t, 'settings.advisor.persistFailed', '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限。') : null)
+            setAdvisorModelsLoading(false)
+          }).catch(function (error) {
+            if (advisorSessionRef.current !== target) return
+            setAdvisorModelsError(advisorErrorMessage(error))
+            setAdvisorModelsLoading(false)
+          })
+        })
+      }
+
+      /** 恢复默认：删掉这条会话的显式覆盖，让它在默认层/Config 之上重新继承。 */
+      function resetAdvisorModel() {
+        var target = currentAdvisorSession()
+        var ready = target === '' ? flushPendingEdits() : true
+        Promise.resolve(ready).then(function (ok) {
+          if (!ok) {
+            setAdvisorModelsError(tr(t, 'settings.advisor.saveFirst', '先保存当前设置失败；请重试后再改顾问。'))
+            return
+          }
+          setAdvisorModelsLoading(true)
+          return requestAdvisor({ action: 'reset', sessionId: target }).then(function (data) {
+            advisorStatusStore.set(target, data)
+            if (advisorSessionRef.current !== target) return
+            setAdvisorModels(data)
+            setAdvisorModelsError(data && data.persisted === false ? tr(t, 'settings.advisor.persistFailed', '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限。') : null)
+            setAdvisorModelsLoading(false)
+          }).catch(function (error) {
+            if (advisorSessionRef.current !== target) return
+            setAdvisorModelsError(advisorErrorMessage(error))
+            setAdvisorModelsLoading(false)
+          })
         })
       }
 
       useEffect(function () {
+        // 会话切换时先显示该会话已有的缓存，再拉新目录；不要无条件清空。
+        setAdvisorModels(typeof advisorSession === 'string' && advisorSession !== '' ? advisorStatusStore.lastPayload(advisorSession) : null)
+        setAdvisorModelsError(null)
         loadAdvisorModels(0)
-      }, [])
+      }, [advisorSession])
 
       function edit(name, value) {
         if (typeof props.edit === 'function') props.edit(name, value)
@@ -5114,7 +5858,9 @@ window.__ModuleLoader__.load({
       if (advisorModelValue !== '' && !advisorValueKnown) {
         advisorChoiceOptions.push({
           id: advisorModelValue,
-          text: advisorModelValue + tr(t, 'settings.advisorModel.unavailableModel', '（不在当前目录）'),
+          text: advisorModelValue + (advisorSelected && advisorSelected.sameAsMain === true
+            ? tr(t, 'settings.advisorModel.sameMainOption', '（与主模型相同，不会审阅）')
+            : tr(t, 'settings.advisorModel.unavailableModel', '（不在当前目录）')),
         })
       }
 
@@ -5132,7 +5878,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'wdxs-page' }, [
         h(PluginStyles, { key: 'style', scope: 'settings' }),
-        h('div', { key: 'intro', className: 'wdxs-intro' }, tr(t, 'settings.intro', '上半部分是各功能开关，下半部分是回复偏好；回复偏好只打进 system prompt，不改变工具权限。')),
+        h('div', { key: 'intro', className: 'wdxs-intro' }, tr(t, 'settings.intro', '上半部分是各功能开关，下半部分是回复与工作偏好；这些偏好只打进 system prompt，不改变任务目标和工具权限。')),
         h(Form, {
           key: 'form',
           labels: formLabels,
@@ -5263,25 +6009,33 @@ window.__ModuleLoader__.load({
               checked: advisorModels && typeof advisorModels.enabled === 'boolean'
                 ? advisorModels.enabled
                 : undefined,
-              disabled: disabled || advisorModelsLoading,
+              disabled: disabled || advisorModelsLoading || advisorModels === null,
               onChange: function (next) { toggleAdvisor(next) },
-              onReset: function () { toggleAdvisor(false) },
             }),
             h(SelectField, {
               key: 'advisorModel',
               t: t,
               title: tr(t, 'settings.advisorModel.title', '顾问模型'),
-              description: tr(t, 'settings.advisorModel.description', '输入框旁「顾问」芯片和这里是同一个选择；选完立即生效，不用点保存'),
+              description: tr(t, 'settings.advisorModel.description', '当前会话的顾问模型；输入框旁「顾问」芯片和这里是同一条会话的选择，选完立即生效，不用点保存'),
               options: advisorChoiceOptions,
               value: advisorModelValue,
-              overridden: advisorModels !== null && advisorModels.saved === true,
-              disabled: disabled || advisorModelsLoading,
+              overridden: advisorModels !== null && advisorModels.overridden === true,
+              disabled: disabled || advisorModelsLoading || advisorModels === null,
               onChange: function (next) {
                 if (next === 'advisor-placeholder') return
                 applyAdvisorModel(next)
               },
-              onReset: function () { applyAdvisorModel('') },
+              onReset: function () { resetAdvisorModel() },
             }),
+            advisorModels !== null && advisorModels.enabled === true && advisorModels.selected === null
+              ? h('div', { key: 'advisorModelEmpty', className: 'wdxs-desc' },
+                  tr(t, 'settings.advisorModel.noModelHint', '顾问已开启，但当前会话还没选顾问模型，不会审阅。'))
+              : null,
+            advisorModels !== null && advisorModels.enabled === true
+              && advisorModels.selected !== null && advisorModels.selected.sameAsMain === true
+              ? h('div', { key: 'advisorModelSame', className: 'wdxs-desc' },
+                  tr(t, 'settings.advisorModel.sameMainHint', '当前顾问和主模型相同（或同属 DeepSeek 系），不会审阅；换一个别的模型。'))
+              : null,
             advisorModelsError !== null
               ? h('div', {
                   key: 'advisorModelError',
@@ -5297,7 +6051,9 @@ window.__ModuleLoader__.load({
               options: advisorModeOptions,
               value: advisorMode.text || 'periodic',
               overridden: advisorMode.overridden === true,
-              disabled: disabled || advisorModelsLoading || !advisorEnabled,
+              // 介入方式和间隔是「以后要用」的偏好：顾问总开关关着、
+              // 模型目录还没回来时也应该能先设好，不能跟着禁用。
+              disabled: disabled,
               onChange: function (next) { edit('advisorMode', next) },
               onReset: function () { reset('advisorMode') },
             }),
@@ -5311,7 +6067,7 @@ window.__ModuleLoader__.load({
               max: 100,
               step: 1,
               suffix: tr(t, 'settings.advisorInterval.unit', '步'),
-              disabled: disabled || advisorModelsLoading || !advisorEnabled,
+              disabled: disabled,
               onChange: function (next) { edit('advisorInterval', next) },
               onReset: function () { reset('advisorInterval') },
             }),
@@ -5448,78 +6204,114 @@ window.__ModuleLoader__.load({
               onReset: function () { reset('customInstructions') },
             }),
           ]),
+          h('div', { key: 'potato', className: 'wdxs-group' }, [
+            h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.group.workstyle', '工作方式')),
+            h(ToggleField, {
+              key: 'potatoSister',
+              t: t,
+              title: tr(t, 'potato.title', '土豆姐模式'),
+              description: tr(t, 'potato.description', ''),
+              field: potatoSister,
+              disabled: disabled,
+              onChange: function (next) { edit('potatoSister', String(next)) },
+              onReset: function () { reset('potatoSister') },
+            }),
+            h('div', {
+              key: 'note',
+              className: 'wdxs-desc',
+              style: { paddingBottom: '16px' },
+            }, tr(t, 'potato.note', '')),
+          ]),
         ]),
       ])
     }
 
     // ------------------------------------------------------- 顾问模式 UI
 
-    /** 顾问当前状态：enabled + 是否选了模型。芯片的状态点订阅它。 */
-    var advisorCatalogInflight = false
-    var advisorStatusCache = null
-    function advisorStatusSnapshot() {
-      if (advisorStatusCache !== null) return advisorStatusCache
-      var payload = advisorStatusStore.lastPayload
-      var selected = payload && payload.selected ? payload.selected : null
-      advisorStatusCache = {
-        hasData: payload !== null,
-        failed: advisorStatusStore.failed,
-        enabled: advisorStatusStore.enabled,
-        selectedName: advisorSelectedName(selected),
+    /** 顾问状态按会话隔离：A 开、B 关互不影响。芯片的状态点订阅自己会话的条目。 */
+    var advisorCatalogInflight = new Set()
+    var advisorStatusEntries = Object.create(null)
+    var advisorStatusListeners = new Set()
+    var advisorActiveSession = ''
+    var advisorActiveSessionListeners = new Set()
+
+    function advisorStatusEntry(sessionId) {
+      var key = typeof sessionId === 'string' ? sessionId : ''
+      if (advisorStatusEntries[key] === undefined) {
+        advisorStatusEntries[key] = { payload: null, failed: false, key: '', cache: null }
       }
-      return advisorStatusCache
+      return advisorStatusEntries[key]
     }
 
-    function getServerSnapshot() {
-      return advisorStatusSnapshot()
+    function advisorStatusSnapshot(sessionId) {
+      var entry = advisorStatusEntry(sessionId)
+      if (entry.cache !== null) return entry.cache
+      var payload = entry.payload
+      var selected = payload && payload.selected ? payload.selected : null
+      entry.cache = {
+        hasData: payload !== null,
+        failed: entry.failed,
+        enabled: payload && typeof payload.enabled === 'boolean' ? payload.enabled : false,
+        selectedName: advisorSelectedName(selected),
+        // 选了顾问、但它和主模型是同一个（或同属 DeepSeek 系）时不会审阅；
+        // 芯片和状态行必须说出来，否则看起来「开着」实际一次都没跑。
+        sameAsMain: Boolean(selected && selected.sameAsMain === true),
+      }
+      return entry.cache
+    }
+
+    function advisorStatusNotify(sessionId) {
+      var listeners = Array.from(advisorStatusListeners)
+      for (var index = 0; index < listeners.length; index += 1) listeners[index](sessionId)
+    }
+
+    /** 设置页没有会话上下文：记住最近挂载的会话，用它来定位「当前会话」。 */
+    function noteAdvisorActiveSession(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '' || sessionId === advisorActiveSession) return
+      advisorActiveSession = sessionId
+      var listeners = Array.from(advisorActiveSessionListeners)
+      for (var index = 0; index < listeners.length; index += 1) listeners[index]()
     }
 
     var advisorStatusStore = {
-      enabled: false,
-      failed: false,
-      key: '',
-      listeners: new Set(),
-      lastPayload: null,
-      set: function (payload) {
+      set: function (sessionId, payload) {
+        var entry = advisorStatusEntry(sessionId)
         var enabled = payload && typeof payload.enabled === 'boolean' ? payload.enabled : false
         var selected = payload && payload.selected ? payload.selected : null
         var name = advisorSelectedName(selected)
-        var key = enabled + '|' + (selected ? [selected.provider || '', selected.model || '', name].join('|') : '')
-        this.lastPayload = payload || null
-        // 对外可见的状态没变就保持同一个快照对象：useSyncExternalStore 要求
-        // getSnapshot 在两次通知之间身份稳定，否则 React 会反复判定「有变化」。
-        // failed 参与判断：失败后第一次拿到数据必须重算、并清掉失败态。
-        if (this.key === key && this.failed === false && advisorStatusCache !== null) return
-        this.key = key
-        this.enabled = enabled
-        this.failed = false
-        advisorStatusCache = null
-        this.notify()
+        var sameAsMain = Boolean(selected && selected.sameAsMain === true)
+        var key = enabled + '|' + sameAsMain + '|' + (selected ? [selected.provider || '', selected.model || '', name].join('|') : '')
+        var changed = entry.key !== key || entry.failed === true || entry.payload !== payload
+        entry.payload = payload || null
+        if (!changed) return
+        entry.key = key
+        entry.failed = false
+        entry.cache = null
+        advisorStatusNotify(typeof sessionId === 'string' ? sessionId : '')
       },
       /** 目录读不出来且还没有旧数据时，让芯片显示失败态并留一个重试入口。 */
-      setFailed: function () {
-        if (this.failed || this.lastPayload !== null) return
-        this.failed = true
-        advisorStatusCache = null
-        this.notify()
+      setFailed: function (sessionId) {
+        var entry = advisorStatusEntry(sessionId)
+        if (entry.failed || entry.payload !== null) return
+        entry.failed = true
+        entry.cache = null
+        advisorStatusNotify(typeof sessionId === 'string' ? sessionId : '')
       },
-      notify: function () {
-        var listeners = Array.from(this.listeners)
-        for (var index = 0; index < listeners.length; index += 1) listeners[index]()
+      lastPayload: function (sessionId) {
+        return advisorStatusEntry(sessionId).payload
       },
       subscribe: function (listener) {
-        this.listeners.add(listener)
-        var self = this
-        return function () { self.listeners.delete(listener) }
+        advisorStatusListeners.add(listener)
+        return function () { advisorStatusListeners.delete(listener) }
       },
     }
 
-    function useAdvisorStatus() {
+    function useAdvisorStatus(sessionId) {
       var subscribe = React.useCallback(function (notify) {
         return advisorStatusStore.subscribe(notify)
       }, [])
-      var getSnapshot = React.useCallback(function () { return advisorStatusSnapshot() }, [])
-      return React.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
+      var getSnapshot = React.useCallback(function () { return advisorStatusSnapshot(sessionId) }, [sessionId])
+      return React.useSyncExternalStore(subscribe, getSnapshot, function () { return advisorStatusSnapshot(sessionId) })
     }
 
     /**
@@ -5528,28 +6320,32 @@ window.__ModuleLoader__.load({
      * 2. 挂上顾问这一组的样式。composer 上的状态芯片和选择浮层都靠它。
      */
     function AdvisorStyleHost(props) {
-      var status = useAdvisorStatus()
       // 目录按主模型过滤，主模型是会话级的：请求必须带上 sessionId，
       // 让 Host 用这条会话的模型而不是部署默认模型来过滤。
       var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+      var status = useAdvisorStatus(sessionId)
 
-      // 这个常驻组件挂在 overlay 槽里，是每条会话唯一的常驻挂载点：目录还没拉过
-      // 就自己拉一次填 store（芯片只读 store，不打开浮层也得有数据）。
-      // inflight 标志防重复：StrictMode 双挂载/重渲染时只发一次。
+      // 这是当前会话唯一的常驻挂载点；把当前会话记给设置页用。
       useEffect(function () {
-        if (advisorCatalogInflight || advisorStatusStore.lastPayload !== null) return undefined
-        advisorCatalogInflight = true
+        noteAdvisorActiveSession(sessionId)
+      }, [sessionId])
+
+      // 目录还没拉过就自己拉一次填这条会话的 store（芯片只读 store，不打开浮层也得有数据）。
+      // inflight 按会话防重复：StrictMode 双挂载/重渲染时只发一次。
+      useEffect(function () {
+        if (sessionId === '') return undefined
+        if (advisorCatalogInflight.has(sessionId) || advisorStatusStore.lastPayload(sessionId) !== null) return undefined
+        advisorCatalogInflight.add(sessionId)
         var alive = true
         function finish(data) {
-          advisorCatalogInflight = false
+          advisorCatalogInflight.delete(sessionId)
           if (!alive) return
-          advisorCatalogCache = data
-          advisorStatusStore.set(data)
+          advisorStatusStore.set(sessionId, data)
         }
         function fail(failure) {
-          advisorCatalogInflight = false
+          advisorCatalogInflight.delete(sessionId)
           // 有旧数据就继续显示旧状态；一次都没成功过才让芯片进失败态（点一下重试）。
-          advisorStatusStore.setFailed()
+          if (alive) advisorStatusStore.setFailed(sessionId)
           if (typeof console !== 'undefined' && console.error) {
             console.error('[wdx-advisor-status] catalog 拉取失败:', failure)
           }
@@ -5557,6 +6353,29 @@ window.__ModuleLoader__.load({
         requestAdvisor({ action: 'catalog', sessionId: sessionId }).then(finish).catch(fail)
         return function () { alive = false }
       }, [status && status.hasData, sessionId])
+
+      // 主模型是会话级的，切换后「顾问是否和主模型相同」会变；目录只拉一次不够，
+      // 这里每分钟用便宜的 status 轮询校正开关/选择/同模型标记，组目录沿用旧的那份。
+      useEffect(function () {
+        if (sessionId === '') return undefined
+        var alive = true
+        var timer = setInterval(function () {
+          requestAdvisor({ action: 'status', sessionId: sessionId }).then(function (data) {
+            if (!alive) return
+            var previous = advisorStatusStore.lastPayload(sessionId)
+            if (previous && Array.isArray(previous.groups) && previous.groups.length > 0) {
+              data = Object.assign({}, data, { groups: previous.groups })
+            }
+            advisorStatusStore.set(sessionId, data)
+          }).catch(function () {
+            /* 状态轮询失败保留旧值，下一次再试 */
+          })
+        }, 60000)
+        return function () {
+          alive = false
+          clearInterval(timer)
+        }
+      }, [sessionId])
 
       // 组件本身不渲染可见内容，只把这一组的样式挂进 DOM，芯片和浮层才有人管。
       return h(PluginStyles, { key: 'style', scope: 'advisor' })
@@ -5589,8 +6408,6 @@ window.__ModuleLoader__.load({
       advisorPickerStore.set(!advisorPickerStore.open)
     }
 
-    /** 最近一次拿到的顾问目录；打开时先显示旧数据，避免闪一下空白。 */
-    var advisorCatalogCache = null
 
     var CHECK = primitives && primitives.IconCheckOutlineRegular
 
@@ -5645,15 +6462,24 @@ window.__ModuleLoader__.load({
       }
       var on = status.enabled === true
       var name = typeof status.selectedName === 'string' ? status.selectedName : ''
+      if (on && name !== '' && status.sameAsMain === true) {
+        return {
+          state: 'same',
+          showLabel: true,
+          value: name,
+          title: tr(t, 'advisor.chipSameMain', '当前顾问和主模型是同一个模型，不会审阅；点一下换一个'),
+        }
+      }
       var state = on ? (name === '' ? 'unselected' : 'on') : 'off'
-      // 没选顾问时直接写「不用顾问」：它和浮层第一项同名，也不用「顾问 未选」这种别扭读法。
+      // 开着但没选模型时是「未选顾问」，不是「不用顾问」：后者是用户明确选择，
+      // 会把「还没配」误读成「已经选了 No advisor」。关着才说「未启用」。
       var value = name !== ''
         ? name
-        : (on ? tr(t, 'advisor.none', '不用顾问') : tr(t, 'advisor.disabled', '未启用'))
+        : (on ? tr(t, 'advisor.unselected', '未选顾问') : tr(t, 'advisor.disabled', '未启用'))
       var showLabel = name !== '' || !on
       var title = !on
         ? (name === ''
-            ? tr(t, 'advisor.chipOffEmpty', '顾问已关闭、还没选模型；点一下选顾问（到插件设置里打开总开关后才会审阅）')
+            ? tr(t, 'advisor.chipOffEmpty', '顾问已关闭、还没选模型；点一下选顾问（在设置页打开当前会话的开关后才会审阅）')
             : tr(t, 'advisor.chipOff', '顾问已关闭；点一下查看已选的顾问'))
         : (name === ''
             ? tr(t, 'advisor.chipPick', '顾问已开启，还没选模型；点一下选顾问')
@@ -5667,7 +6493,12 @@ window.__ModuleLoader__.load({
      */
     function AdvisorStatusChip(props) {
       var t = props.t
-      var status = useAdvisorStatus()
+      // conversation.input.right 是会话级 slot，标准 props 自带 sessionId。
+      var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+      useEffect(function () {
+        noteAdvisorActiveSession(sessionId)
+      }, [sessionId])
+      var status = useAdvisorStatus(sessionId)
       var view = advisorChipView(status, t)
       if (view === null) return null
       return h('button', {
@@ -5680,11 +6511,41 @@ window.__ModuleLoader__.load({
         'data-state': view.state,
         onClick: function () { toggleAdvisorPicker() },
       }, [
-        h('span', { key: 'dot', className: 'wdxa-chipDot', 'data-state': view.state }),
-        view.showLabel
-          ? h('span', { key: 'label', className: 'wdxa-chipLabel' }, tr(t, 'advisor.rowLabel', '顾问'))
-          : null,
-        h('span', { key: 'name', className: 'wdxa-chipName', 'data-state': view.state }, view.value),
+        h('span', { key: 'expanded', className: 'wdxa-chipExpanded' }, [
+          h('span', { key: 'dot', className: 'wdxa-chipDot', 'data-state': view.state }),
+          view.showLabel
+            ? h('span', { key: 'label', className: 'wdxa-chipLabel' }, tr(t, 'advisor.rowLabel', '顾问'))
+            : null,
+          h('span', { key: 'name', className: 'wdxa-chipName', 'data-state': view.state }, view.value),
+        ]),
+        h('span', { key: 'compact', className: 'wdxa-chipCompact' }, [
+          h('span', { key: 'inner', className: 'wdxa-chipCompactInner' }, [
+            h('svg', {
+              key: 'icon',
+              className: 'wdxa-chipIcon',
+              width: 16,
+              height: 16,
+              viewBox: '0 0 16 16',
+              fill: 'none',
+              'aria-hidden': true,
+              'focusable': false,
+            }, [
+              h('path', {
+                key: 'bubble',
+                d: 'M3 3.2h10v6.6H7.4L4.2 12.4v-2.6H3z',
+                stroke: 'currentColor',
+                strokeWidth: 1.4,
+                strokeLinejoin: 'round',
+              }),
+              h('path', {
+                key: 'spark',
+                d: 'M11.4 5.2l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5z',
+                fill: 'currentColor',
+              }),
+            ]),
+            h('span', { key: 'dot', className: 'wdxa-chipDot wdxa-chipDotCompact', 'data-state': view.state }),
+          ]),
+        ]),
       ])
     }
 
@@ -5699,7 +6560,8 @@ window.__ModuleLoader__.load({
       var t = props.t
       var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
       var open = useAdvisorPickerOpen()
-      var payloadState = useState(advisorCatalogCache)
+      // 只拿本会话缓存的目录；不要用别的会话的选择闪一下。
+      var payloadState = useState(advisorStatusStore.lastPayload(sessionId))
       var payload = payloadState[0]
       var setPayload = payloadState[1]
       var loadingState = useState(false)
@@ -5815,8 +6677,7 @@ window.__ModuleLoader__.load({
         setError(null)
         requestAdvisor({ action: 'catalog', sessionId: sessionId }).then(function (data) {
           if (!alive) return
-          advisorCatalogCache = data
-          advisorStatusStore.set(data)
+          advisorStatusStore.set(sessionId, data)
           setPayload(data)
           setLoading(false)
         }).catch(function (failure) {
@@ -5855,11 +6716,15 @@ window.__ModuleLoader__.load({
         if (saving) return
         setSaving(true)
         setError(null)
+        // 会话级选择只写本地偏好，不碰设置表单的 Config，所以不用先flush暂存表单。
         requestAdvisor({ action: 'set', provider: provider, model: model, sessionId: sessionId }).then(function (data) {
-          advisorCatalogCache = data
-          advisorStatusStore.set(data)
+          advisorStatusStore.set(sessionId, data)
           setPayload(data)
           setSaving(false)
+          if (data && data.persisted === false) {
+            setError(tr(t, 'advisor.persistFailed', '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限后重试。'))
+            return
+          }
           advisorPickerStore.set(false)
         }).catch(function (failure) {
           setSaving(false)
@@ -5875,7 +6740,10 @@ window.__ModuleLoader__.load({
       var excluded = payload && Number.isFinite(Number(payload.excluded)) ? Number(payload.excluded) : 0
       var options = []
 
-      var noneSelected = selectedModel === ''
+      // 「不用顾问」只在**明确写过**空选择时打勾：全新配置的 enabled=false
+      // 只是「未启用」，不是用户做过选择；开着但没选模型更不该打勾。
+      var noneSelected = selectedModel === '' && payload !== null
+        && payload.enabled === false && payload.overridden === true
       options.push(h('button', {
         key: 'none',
         type: 'button',
@@ -5971,6 +6839,22 @@ window.__ModuleLoader__.load({
 
       var form = ctx.configForms.get(NS)
       var settings = createSettingsModel(form)
+
+      /**
+       * 顾问开关/模型选择会即时写插件 Config；如果设置页还有暂存的改动，先保存它们。
+       * 外部写 Config 会让 SettingsFormModel 的基线过期，之后点「保存」会一直冲突。
+       */
+      async function savePendingSettings() {
+        var shell = settings.model.shell()
+        if (!shell || shell.dirty !== true) return true
+        try {
+          await settings.model.save()
+        } catch (error) {
+          return false
+        }
+        var after = settings.model.shell()
+        return !after || (after.failed !== true && after.dirty !== true)
+      }
       ctx.effect(function () {
         return function () { settings.model.dispose() }
       }, 'wdx-relief: settings form')
@@ -6123,7 +7007,7 @@ window.__ModuleLoader__.load({
           order: 60,
           locale: NS,
           inject: function (sessionId) {
-            return { sessionId: sessionId }
+            return { sessionId: sessionId, flushSettings: savePendingSettings }
           },
         }, AdvisorPicker)
       })
@@ -6135,6 +7019,8 @@ window.__ModuleLoader__.load({
           id: 'wdx-advisor-chip',
           order: 40,
           locale: NS,
+          // 状态按会话存；显式注入，别依赖宿主是否把 sessionId 当标准 props 传过来。
+          inject: function (sessionId) { return { sessionId: sessionId } },
         }, AdvisorStatusChip)
       })
 
@@ -6192,6 +7078,35 @@ window.__ModuleLoader__.load({
 
       registerTurnLine('conversation.input.dock', 'wdx-turn-line-above')
 
+      /**
+       * 设置页是 root slot，没有 sessionId。优先用宿主维护的当前会话（`uiSession`
+       * 的主 binding），拿不到才退回「最近挂载的芯片会话」。否则设置页会把默认层
+       * 当成当前会话：显示「不用顾问」，真正在跑的会话却还留着一条模型覆盖。
+       */
+      function currentUiSessionSource() {
+        try {
+          var uiSession = typeof ctx.get === 'function' ? ctx.get('uiSession') : undefined
+          var current = uiSession && uiSession.adapter ? uiSession.adapter.current : null
+          return current && typeof current.getSnapshot === 'function' ? current : null
+        } catch (error) {
+          return null
+        }
+      }
+      function currentSessionId() {
+        // 每次现取，不缓存：服务可能在这个插件 apply 之后才挂上。
+        var source = currentUiSessionSource()
+        if (source !== null) {
+          try {
+            var snap = source.getSnapshot()
+            var key = snap && typeof snap.key === 'string' ? snap.key : ''
+            if (key !== '') return key
+          } catch (error) {
+            /* fall through to the chip's last session */
+          }
+        }
+        return advisorActiveSession
+      }
+
       ctx.slots.inject('plugins.bundle.config', function () {
         return ctx.slots.register({
           name: 'plugins.bundle.config',
@@ -6201,6 +7116,21 @@ window.__ModuleLoader__.load({
             return {
               hooks: { settings: settings.store },
               ...settings.model.actions(),
+              // 顾问开关/模型按一下就写本地会话偏好；先存暂存表单，避免外部写让表单基线过期。
+              flushSettings: savePendingSettings,
+              // 设置页是 root slot，没有会话上下文：先问宿主的当前会话，再用芯片会话兜底。
+              activeSession: function () { return currentSessionId() },
+              subscribeActiveSession: function (listener) {
+                advisorActiveSessionListeners.add(listener)
+                var source = currentUiSessionSource()
+                var off = source !== null && typeof source.subscribe === 'function'
+                  ? source.subscribe(function () { listener() })
+                  : null
+                return function () {
+                  advisorActiveSessionListeners.delete(listener)
+                  if (typeof off === 'function') off()
+                }
+              },
             }
           },
         }, BundleSettingsPage)
@@ -6250,6 +7180,8 @@ window.__ModuleLoader__.load({
     exports.ReliefIcon = ReliefIcon
     exports.BtwSection = BtwSection
     exports.TraceSection = TraceSection
+    exports.foldNoConcerns = foldNoConcerns
+    exports.foldReviewAdvice = foldReviewAdvice
     exports.RecapHistorySection = RecapHistorySection
     exports.formatRecapTime = formatRecapTime
     exports.RELIEF_TAB = RELIEF_TAB

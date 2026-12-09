@@ -65,6 +65,14 @@ test('trace normalizes hostile entries instead of storing them raw', () => {
   assert.equal('secret' in item, false)
 })
 
+test('trace keeps the no-concerns flag for folding consecutive reviews', () => {
+  const trace = createTrace()
+  const flagged = trace.record({ kind: 'advisor', event: 'skip', noConcerns: true, sessionId: 's', turn: 1, step: 11 })
+  const plain = trace.record({ kind: 'advisor', event: 'skip', sessionId: 's', turn: 1, step: 21 })
+  assert.equal(flagged.noConcerns, true)
+  assert.equal(plain.noConcerns, false)
+})
+
 test('trace clear keeps other sessions and can wipe everything', () => {
   const trace = createTrace()
   trace.record({ kind: 'recap', event: 'done', sessionId: 'a' })
