@@ -927,19 +927,19 @@ test('guard expires after the step window and clears on new user input', async (
   assert.equal(accepted.kind, 'accept')
 })
 
-test('the log records advisor waits, reviews and no-concerns', async () => {
+test('the log records advisor reviews and skips but never waits', async () => {
   const host = createHost({ outputs: ['建议：先核对断言再改代码。', 'NO_CONCERNS'] })
   apply(host.ctx, config())
   await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
 
-  // 第 2 步建状态（ready）且还没到第 11 步（一条 wait）；第 11 步审一次；第 21 步没意见。
+  // 第 2 步建状态（ready），还没到第 11 步时不记「等待」；第 11 步审一次；第 21 步没意见。
   await host.dispatchPreStep(preStepPayload(host, 2))
   await host.dispatchPreStep(preStepPayload(host, 11))
   await host.dispatchPreStep(preStepPayload(host, 21))
 
   const trace = await callRoute(host, TRACE_PATH, { sessionId: 'session-advisor' })
   const entries = trace.items.filter((item) => item.kind === 'advisor')
-  assert.deepEqual(entries.map((item) => item.event), ['skip', 'done', 'wait', 'ready'])
+  assert.deepEqual(entries.map((item) => item.event), ['skip', 'done', 'ready'])
   assert.ok(entries[0].text.includes('没有意见'))
   assert.equal(entries[0].noConcerns, true)
   // 建议文本会被 sanitize 去掉开头的「建议：」标签，正文保留。
@@ -948,13 +948,12 @@ test('the log records advisor waits, reviews and no-concerns', async () => {
   assert.equal(entries[1].turn, 1)
   assert.equal(entries[1].step, 11)
   assert.equal(typeof entries[1].durationMs, 'number')
-  assert.ok(entries[2].text.includes('下一次在第 11 步'))
-  // 同一段「等待」只记一条：下一个到期步不变时重复进入 pre-step 不刷屏。
-  const before = trace.items.filter((item) => item.event === 'wait').length
+  // 第 22 步还没到下一次审阅（第 31 步）：同样的「等待」不该进日志，
+  // 只在 ready 里说明首个审阅在第几步就够了。
   await host.dispatchPreStep(preStepPayload(host, 22))
   await host.dispatchPreStep(preStepPayload(host, 22))
   const again = await callRoute(host, TRACE_PATH, { sessionId: 'session-advisor' })
-  assert.equal(again.items.filter((item) => item.event === 'wait').length, before + 1)
+  assert.equal(again.items.filter((item) => item.event === 'wait').length, 0)
 })
 
 test('status and catalog mark a same-model advisor and expose the override flag', async () => {

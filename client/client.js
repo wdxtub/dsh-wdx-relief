@@ -324,6 +324,23 @@ window.__ModuleLoader__.load({
       '.wdxl-statCell{gap:4px;min-width:0;font-size:10px;line-height:16px;display:flex}',
       '.wdxl-statKey{color:var(--dsw-alias-label-caption);flex:none}',
       '.wdxl-statVal{color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.wdxl-share{border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);flex-direction:column;gap:6px;padding:8px 10px;display:flex}',
+      '.wdxl-shareHead{align-items:center;gap:8px;display:flex}',
+      '.wdxl-shareTitle{color:var(--dsw-alias-label-secondary);flex:1;min-width:0;font-size:11px;line-height:16px}',
+      '.wdxl-shareTotal{color:var(--dsw-alias-label-caption);flex:none;font-size:10px;line-height:16px;font-variant-numeric:tabular-nums}',
+      '.wdxl-shareTrack{border-radius:999px;background:var(--dsw-alias-bg-base);height:6px;display:flex;overflow:hidden}',
+      '.wdxl-shareSeg{height:100%;min-width:0;flex:none}',
+      '.wdxl-shareSeg[data-kind="main"]{background:var(--dsw-alias-state-business-primary)}',
+      '.wdxl-shareSeg[data-kind="summary"]{background:var(--dsw-alias-state-success-primary)}',
+      '.wdxl-shareSeg[data-kind="advisor"]{background:var(--dsw-alias-state-warn-primary)}',
+      '.wdxl-shareLegend{gap:4px 10px;flex-wrap:wrap;display:flex}',
+      '.wdxl-shareItem{align-items:center;gap:4px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;font-size:10px;line-height:16px;font-variant-numeric:tabular-nums;display:flex}',
+      '.wdxl-shareDot{width:6px;height:6px;border-radius:999px;flex:none}',
+      '.wdxl-shareDot[data-kind="main"]{background:var(--dsw-alias-state-business-primary)}',
+      '.wdxl-shareDot[data-kind="summary"]{background:var(--dsw-alias-state-success-primary)}',
+      '.wdxl-shareDot[data-kind="advisor"]{background:var(--dsw-alias-state-warn-primary)}',
+      '.wdxl-shareName{color:var(--dsw-alias-label-secondary)}',
+      '.wdxl-sharePercent{color:var(--dsw-alias-label-primary)}',
       '.wdxl-structureToggle{align-items:center;gap:4px;width:100%;padding:4px 0;border:0;background:transparent;color:var(--dsw-alias-label-secondary);text-align:left;cursor:pointer;font:inherit;display:flex}',
       '.wdxl-structureToggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}',
       '.wdxl-structure{flex-direction:column;gap:6px;max-height:280px;padding:6px 8px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);display:flex;overflow:auto}',
@@ -642,6 +659,10 @@ window.__ModuleLoader__.load({
       'trace.statsTtftHint': '平均首 token 时间（TTFT）',
       'trace.statsTps': 'tok/s',
       'trace.statsReasoning': '推理',
+      'trace.shareTitle': '用量占比',
+      'trace.shareTotal': '总计 {count} tokens',
+      'trace.shareHint': '按 token 计：输入 + 输出 + 缓存读 / 写',
+      'trace.sharePart': '{label} {percent} · {count} tokens',
       'trace.structureTitle': '输入结构（最近一次）',
       'trace.structureMessages': '消息 {count} 条',
       'trace.structureSystem': '系统 {count} 字',
@@ -658,7 +679,6 @@ window.__ModuleLoader__.load({
       'trace.kind.progress': '进度',
       'trace.kind.advisor': '顾问',
       'trace.event.ready': '开始',
-      'trace.event.wait': '等待',
       'trace.event.done': '完成',
       'trace.event.skip': '跳过',
       'trace.event.error': '失败',
@@ -971,6 +991,10 @@ window.__ModuleLoader__.load({
       'trace.statsTtftHint': 'Average time to first token (TTFT)',
       'trace.statsTps': 'tok/s',
       'trace.statsReasoning': 'Reasoning',
+      'trace.shareTitle': 'Usage share',
+      'trace.shareTotal': '{count} tokens total',
+      'trace.shareHint': 'Counted in tokens: input + output + cache read/write',
+      'trace.sharePart': '{label} {percent} · {count} tokens',
       'trace.structureTitle': 'Last request structure',
       'trace.structureMessages': '{count} messages',
       'trace.structureSystem': '{count} system chars',
@@ -987,7 +1011,6 @@ window.__ModuleLoader__.load({
       'trace.kind.progress': 'Progress',
       'trace.kind.advisor': 'Advisor',
       'trace.event.ready': 'Start',
-      'trace.event.wait': 'Waiting',
       'trace.event.done': 'Done',
       'trace.event.skip': 'Skipped',
       'trace.event.error': 'Failed',
@@ -4720,7 +4743,7 @@ window.__ModuleLoader__.load({
           }
           continue
         }
-        // 真正的建议或失败才打断连续；wait/ready/摘要/进度不打断。
+        // 真正的建议或失败才打断连续；开始/摘要/进度不打断。
         if (item.kind === 'advisor' && (item.event === 'done' || item.event === 'error')) streak = null
       }
       var merged = []
@@ -4859,6 +4882,32 @@ window.__ModuleLoader__.load({
         return String(Math.round(number))
       }
 
+      /**
+       * 单个模型桶的「用量」：和 Host 的 usage.totalTokens 同口径——
+       * 输入 + 输出 + 缓存读 + 缓存写（输入里不含缓存，见 pi-ai 归一化）。
+       * 失败调用带的全 0 usage 不算已知用量，返回 0。
+       */
+      function usageTotalOf(bucket) {
+        if (!bucket || typeof bucket !== 'object') return 0
+        var known = typeof bucket.usageKnown === 'boolean' ? bucket.usageKnown : bucket.usageCalls > 0
+        if (!known) return 0
+        function count(value) {
+          var number = Number(value)
+          return Number.isFinite(number) && number > 0 ? number : 0
+        }
+        return count(bucket.inputTokens) + count(bucket.outputTokens)
+          + count(bucket.cacheReadTokens) + count(bucket.cacheWriteTokens)
+      }
+
+      /** 占比文案：小于 0.1% 不显示成 0.0%；四舍五入到 100% 时直接写 100%。 */
+      function sharePercent(part, total) {
+        if (!(total > 0)) return '0%'
+        var percent = Math.max(0, Math.min(100, (part / total) * 100))
+        if (percent >= 99.95) return '100%'
+        if (percent < 0.1) return '<0.1%'
+        return percent.toFixed(1) + '%'
+      }
+
       /** TTFT 统一用秒、保留一位小数（0.9 s / 2.1 s），不混用 ms。 */
       function formatTtft(ms) {
         if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return '—'
@@ -4974,8 +5023,60 @@ window.__ModuleLoader__.load({
       var advisorStats = stats && stats.advisor && stats.advisor.calls > 0 ? stats.advisor : null
       // 摘要/进度也是真实模型调用；只记主力 + 顾问会让「只有摘要」的会话看不到任何用量。
       var summaryStats = stats && stats.summary && stats.summary.calls > 0 ? stats.summary : null
+      // 用量占比：三种模型共用一个堆叠条，一眼看出顾问的占用是不是只有很小一截。
+      var shareParts = []
+      if (stats) {
+        var shareCandidates = [
+          { key: 'main', label: tr(t, 'trace.statsMain', '主力模型'), tokens: usageTotalOf(stats.main) },
+          { key: 'summary', label: tr(t, 'trace.statsSummary', '摘要/进度模型'), tokens: usageTotalOf(stats.summary) },
+          { key: 'advisor', label: tr(t, 'trace.statsAdvisor', '顾问模型'), tokens: usageTotalOf(stats.advisor) },
+        ]
+        for (var shareIndex = 0; shareIndex < shareCandidates.length; shareIndex += 1) {
+          if (shareCandidates[shareIndex].tokens > 0) shareParts.push(shareCandidates[shareIndex])
+        }
+      }
+      var shareTotal = 0
+      for (var shareSum = 0; shareSum < shareParts.length; shareSum += 1) shareTotal += shareParts[shareSum].tokens
+      var shareBlock = shareParts.length > 0
+        ? h('div', { key: 'share', className: 'wdxl-share' }, [
+            h('div', { key: 'head', className: 'wdxl-shareHead' }, [
+              h('span', {
+                key: 'title',
+                className: 'wdxl-shareTitle',
+                title: tr(t, 'trace.shareHint', '按 token 计：输入 + 输出 + 缓存读 / 写'),
+              }, tr(t, 'trace.shareTitle', '用量占比')),
+              h('span', { key: 'total', className: 'wdxl-shareTotal' },
+                trf(t, 'trace.shareTotal', { count: tokenCount(shareTotal) }, '总计 ' + tokenCount(shareTotal) + ' tokens')),
+            ]),
+            h('div', { key: 'track', className: 'wdxl-shareTrack' }, shareParts.map(function (part) {
+              var percent = sharePercent(part.tokens, shareTotal)
+              return h('span', {
+                key: 'seg-' + part.key,
+                className: 'wdxl-shareSeg',
+                'data-kind': part.key,
+                style: { width: ((part.tokens / shareTotal) * 100).toFixed(2) + '%' },
+                title: trf(t, 'trace.sharePart', { label: part.label, percent: percent, count: tokenCount(part.tokens) },
+                  part.label + ' ' + percent + ' · ' + tokenCount(part.tokens) + ' tokens'),
+              })
+            })),
+            h('div', { key: 'legend', className: 'wdxl-shareLegend' }, shareParts.map(function (part) {
+              var percent = sharePercent(part.tokens, shareTotal)
+              return h('span', {
+                key: 'legend-' + part.key,
+                className: 'wdxl-shareItem',
+                title: trf(t, 'trace.sharePart', { label: part.label, percent: percent, count: tokenCount(part.tokens) },
+                  part.label + ' ' + percent + ' · ' + tokenCount(part.tokens) + ' tokens'),
+              }, [
+                h('span', { key: 'dot', className: 'wdxl-shareDot', 'data-kind': part.key }),
+                h('span', { key: 'name', className: 'wdxl-shareName' }, part.label),
+                h('span', { key: 'percent', className: 'wdxl-sharePercent' }, percent),
+              ])
+            })),
+          ])
+        : null
       var statsBlock = (mainStats || advisorStats || summaryStats)
         ? h('div', { key: 'stats', className: 'wdxl-stats' }, [
+            shareBlock,
             mainStats ? statCard(tr(t, 'trace.statsMain', '主力模型'), mainStats, 'main') : null,
             summaryStats ? statCard(tr(t, 'trace.statsSummary', '摘要/进度模型'), summaryStats, 'summary') : null,
             advisorStats ? statCard(tr(t, 'trace.statsAdvisor', '顾问模型'), advisorStats, 'advisor') : null,
@@ -5012,7 +5113,6 @@ window.__ModuleLoader__.load({
       var eventLabel = function (event) {
         var fallback = event
         if (event === 'ready') fallback = '开始'
-        else if (event === 'wait') fallback = '等待'
         else if (event === 'done') fallback = '完成'
         else if (event === 'skip') fallback = '跳过'
         else if (event === 'error') fallback = '失败'

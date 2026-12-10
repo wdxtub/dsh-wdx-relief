@@ -647,22 +647,24 @@ export function apply(ctx, config) {
    * 面板上「摘要没出现」时，看这条就知道是没触发、还是触发后被跳过了。
    */
   function recordRecapTrace(source, sessionId, turn, result) {
+    // 命中缓存的请求不是新的决策：同一轮已经有一条「完成」记录，结果也一样。
+    // 页面刷新、插件热重载、开多个页面都会重新请求一次摘要；每次都记一条
+    // 「命中缓存」只会把日志刷满，看起来像模型被反复调用（其实没有）。
+    if (result && result.cached === true) return
     const disabled = Boolean(result && result.disabled)
     const skipped = result && typeof result.skipped === 'string' ? result.skipped : ''
-    const cached = Boolean(result && result.cached)
     const degraded = Boolean(result && result.degraded)
     const summary = result && result.recap && typeof result.recap.summary === 'string' ? result.recap.summary : ''
     const details = [`来源 · ${source}`]
     if (disabled) details.push('语义摘要已关闭')
     if (skipped === 'min-turns') details.push('还没到最少轮次')
     else if (skipped === 'cooldown') details.push('冷却中，沿用上一条')
-    else if (cached) details.push('命中缓存（没有重复调模型）')
     if (degraded) details.push('模型不可用，已用本地兜底')
     recordTrace({
       kind: 'recap',
       // 模型失败退回本地拼接时，日志不能还显示「完成」；这是用户排查
       // 「为什么摘要像命令流水」的唯一入口。
-      event: disabled || skipped !== '' || cached ? 'skip' : (degraded ? 'error' : 'done'),
+      event: disabled || skipped !== '' ? 'skip' : (degraded ? 'error' : 'done'),
       sessionId,
       turn,
       text: summary === '' ? '这一轮没有写出摘要' : summary,
@@ -1212,7 +1214,6 @@ export function apply(ctx, config) {
           reviewing: false,
           concerns: new Map(),
           guard: null,
-          traceKey: '',
           executed: new Set(),
         }
         advisorStates.set(sessionId, state)
@@ -1231,25 +1232,9 @@ export function apply(ctx, config) {
       // 守卫一直拦到下一个审阅点（interval=1 时又只拦一步）。
       state.currentStep = completedSteps(step)
       if (state.reviewing) return decision
-      if (!isReviewDue(step, state.lastStep, settings.interval)) {
-        // 每一步都记一条会把日志刷满：只在「下一个到期步」变化时留一条，
-        // 读起来就是「还差几步、下一次在第几步」。
-        const nextDueStep = state.lastStep + settings.interval + 1
-        const key = `wait:${turn}:${nextDueStep}`
-        if (state.traceKey !== key) {
-          state.traceKey = key
-          recordTrace({
-            kind: 'advisor',
-            event: 'wait',
-            sessionId,
-            turn,
-            step,
-            text: `还没到审阅步：这一步是第 ${step} 步，下一次在第 ${nextDueStep} 步`,
-            detail: `上次审阅完成到第 ${state.lastStep} 步 · 间隔 ${settings.interval} 步`,
-          })
-        }
-        return decision
-      }
+      // 没到期就直接放行，不写日志：这一步没有新信息（要等到第几步，
+      // 上一次审阅时已经知道），每个间隔记一条只会把日志刷满。
+      if (!isReviewDue(step, state.lastStep, settings.interval)) return decision
 
       const steps = stepsSinceReview(step, state.lastStep)
       state.reviewing = true

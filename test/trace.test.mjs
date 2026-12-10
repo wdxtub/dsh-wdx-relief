@@ -8,11 +8,11 @@ test('trace keeps newest entries first and filters by session', () => {
   const trace = createTrace({ now: () => { clock += 10; return clock } })
   trace.record({ kind: 'recap', event: 'done', sessionId: 'a', turn: 1, text: '第一轮摘要' })
   trace.record({ kind: 'progress', event: 'done', sessionId: 'b', turn: 2, text: '另一会话' })
-  trace.record({ kind: 'advisor', event: 'wait', sessionId: 'a', turn: 1, step: 3, text: '还没到审阅步' })
+  trace.record({ kind: 'advisor', event: 'done', sessionId: 'a', turn: 1, step: 3, text: '先核对断言' })
 
   const all = trace.list({})
   assert.equal(all.length, 3)
-  assert.equal(all[0].text, '还没到审阅步')
+  assert.equal(all[0].text, '先核对断言')
   assert.equal(all[2].text, '第一轮摘要')
 
   const mine = trace.list({ sessionId: 'a' })

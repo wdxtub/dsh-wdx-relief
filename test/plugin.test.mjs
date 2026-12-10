@@ -237,8 +237,10 @@ test('trace route explains what the recap actually did', async () => {
   apply(host.ctx, recapConfig())
   const recap = host.route(RECAP_PATH)
   assert.equal((await recap.fetch(request({ sessionId: 'session-1' }, RECAP_PATH))).status, 200)
-  // 第二次命中缓存：日志要能说明「没重新调模型」，而不是干脆不出现。
-  await recap.fetch(request({ sessionId: 'session-1' }, RECAP_PATH))
+  // 第二次命中缓存：接口照常返回 cached，但日志不再记一条重复的「跳过」——
+  // 刷新页面 / 插件重载都会重新请求一次摘要，那不是新的模型调用。
+  const second = await recap.fetch(request({ sessionId: 'session-1' }, RECAP_PATH))
+  assert.equal((await second.json()).data.cached, true)
 
   const trace = host.route(TRACE_PATH)
   assert.equal(trace.path, TRACE_PATH)
@@ -246,20 +248,17 @@ test('trace route explains what the recap actually did', async () => {
   const body = await (await trace.fetch(request({ sessionId: 'session-1', limit: 10 }, TRACE_PATH))).json()
   assert.equal(body.ok, true)
   const entries = body.data.items
-  assert.equal(entries.length, 2)
-  // 最新在前：第一条是命中缓存那次。
+  assert.equal(entries.length, 1)
   assert.equal(entries[0].kind, 'recap')
-  assert.equal(entries[0].event, 'skip')
-  assert.match(entries[0].detail, /命中缓存/)
-  assert.equal(entries[1].event, 'done')
-  assert.equal(entries[1].turn, 1)
-  assert.equal(typeof entries[1].text, 'string')
-  assert.equal(body.data.total, 2)
+  assert.equal(entries[0].event, 'done')
+  assert.equal(entries[0].turn, 1)
+  assert.equal(typeof entries[0].text, 'string')
+  assert.equal(body.data.total, 1)
 
   // 清空只清这份内存记录。
   const cleared = await (await trace.fetch(request({ sessionId: 'session-1', clear: true }, TRACE_PATH))).json()
   assert.equal(cleared.ok, true)
-  assert.equal(cleared.data.removed, 2)
+  assert.equal(cleared.data.removed, 1)
   const after = await (await trace.fetch(request({ sessionId: 'session-1' }, TRACE_PATH))).json()
   assert.deepEqual(after.data.items, [])
 })
@@ -2567,6 +2566,17 @@ test('log tab renders per-model usage stats and the request structure toggle', (
   assert.match(json, /0\.8 s/)
   assert.match(json, /0\.3 s/)
   assert.match(json, /42\.5/)
+  // 用量占比：三种模型共用一个堆叠条，占比按 token 总量（输入+输出+缓存读/写）。
+  // 2801 / 962 / 105 → 72.4% / 24.9% / 2.7%，总计 3.9k。
+  assert.match(json, /用量占比/)
+  assert.match(json, /wdxl-shareTrack/)
+  assert.match(json, /总计 3\.9k tokens/)
+  assert.match(json, /72\.4%/)
+  assert.match(json, /24\.9%/)
+  assert.match(json, /2\.7%/)
+  assert.match(json, /data-kind":"main"/)
+  assert.match(json, /data-kind":"summary"/)
+  assert.match(json, /data-kind":"advisor"/)
   assert.match(json, /输入结构（最近一次）/)
 
   // 展开输入结构：能看到消息预览、工具和参数。

@@ -2,8 +2,9 @@
  * 「日志」Tab 的数据源：摘要、进度、顾问审阅每次「触发/跳过/失败」都留一条。
  *
  * 为什么需要它：这三件事都在后台跑，界面上只看得到结果——摘要没出现、审阅没
- * 出现，用户没法判断是「没触发」「触发了但没意见」「模型报错」，还是「等了半
- * 天还没到间隔」。这里把决策点写成一条条带时间的短记录，面板里按会话列出。
+ * 出现，用户没法判断是「没触发」「触发了但没意见」「模型报错」，还是「选了顾问
+ * 模型但下一步还没到审阅」。这里把决策点写成一条条带时间的短记录，面板里按会话
+ * 列出；「还没到审阅步」这种每一步都一样、不带新信息的等待不写。
  *
  * 约束：
  * - 纯内存环形缓冲，不写盘、不上报；进程重启即清空（排查当下行为用的）；
@@ -15,7 +16,7 @@ export const DEFAULT_TRACE_LIMIT = 400
 export const MAX_TRACE_TEXT = 400
 
 const KINDS = ['recap', 'progress', 'advisor']
-const EVENTS = ['ready', 'wait', 'start', 'done', 'skip', 'error']
+const EVENTS = ['ready', 'start', 'done', 'skip', 'error']
 
 function shortText(value, max = MAX_TRACE_TEXT) {
   if (typeof value !== 'string') return ''
