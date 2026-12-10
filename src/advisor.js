@@ -19,6 +19,17 @@ export const DEFAULT_ADVISOR_INTERVAL = 10
 export const MIN_ADVISOR_INTERVAL = 1
 export const MAX_ADVISOR_INTERVAL = 100
 
+/**
+ * 顾问思考强度。顾问是只读审阅，默认让它思考（high）：审阅质量直接取决于
+ * 它能不能把对话稿想清楚。模型不支持某档时由调用方降级到它支持的档位。
+ */
+export const ADVISOR_REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+export const DEFAULT_ADVISOR_REASONING = 'high'
+
+export function clampAdvisorReasoning(value) {
+  return ADVISOR_REASONING_LEVELS.includes(value) ? value : DEFAULT_ADVISOR_REASONING
+}
+
 /** 顾问没有意见时只回这个标记，主模型不会被塞进一段空建议。 */
 export const NO_CONCERNS = 'NO_CONCERNS'
 
@@ -30,7 +41,12 @@ const MAX_ITEM_CHARS = 3200
 const MAX_TOOL_ARGS_CHARS = 220
 /** 系统提示词单独成段、始终保留，预算独立于对话稿正文。 */
 const MAX_SYSTEM_CHARS = 6000
-const MAX_OUTPUT_TOKENS = 4096
+/**
+ * 顾问输出的 token 预算。旧值 4096 在开思考时会被推理吃光、正文写不出来
+ * （表现为「空回复」失败）；放大到 16384，给建议正文留足空间，思考预算
+ * 由 pi-ai 在模型上限内另行叠加（volc-ap 顾问模型 maxTokens 是 64000）。
+ */
+export const MAX_OUTPUT_TOKENS = 16384
 /**
  * 审阅超时。顾问读的是整段对话稿，flash 级模型也要十几秒才写完建议；
  * 25 秒的旧上限让大量审阅在「刚好写完」前被掐断（表现为每 N 步停顿 25 秒
@@ -370,10 +386,17 @@ export function buildAdvisorContextMessage(advice, options = {}) {
 
 /**
  * 一次顾问模型调用。走 ctx.llm.stream，不写会话、不触发 agent loop。
- * @returns {Promise<{advice: string, noConcerns: boolean, durationMs: number}>}
+ * 返回 `{ advice, noConcerns, durationMs }`；`advice` 为空串当且仅当模型
+ * 明确回答 NO_CONCERNS（没有意见）。流正常结束但没有可读正文是失败
+ * （EMPTY_ADVICE），不是「没有意见」。
+ *
+ * `reasoningEffort` 是调用方解析好的思考强度；这里只负责在发请求前把它
+ * 收敛到模型真正支持的档位（不支持就降级并回传降级信息），因为 adapter
+ * 对未声明的档位直接抛 UNSUPPORTED_REASONING_EFFORT，不会静默钳制。
+ * @returns {Promise<{advice: string, noConcerns: boolean, durationMs: number, reasoning?: {requested: string, effective: string, downgraded: boolean}}>}
  */
 export function createAdvisorReviewer({ llm, log = () => {}, now = () => Date.now() }) {
-  async function review({ session, provider, model, turn, step, steps, signal }) {
+  async function review({ session, provider, model, turn, step, steps, signal, reasoningEffort }) {
     const service = typeof llm === 'function' ? llm() : llm
     if (!service || typeof service.stream !== 'function') {
       const error = new Error('llm stream is unavailable')
@@ -383,11 +406,36 @@ export function createAdvisorReviewer({ llm, log = () => {}, now = () => Date.no
     const messages = session && typeof session.deriveMessages === 'function' ? session.deriveMessages() : []
     const transcript = buildAdvisorTranscript(messages)
     if (transcript === '') {
-      const error = new Error('empty transcript')
+      // 守卫在请求侧：transcript 为空时根本不发请求，日志里写明是输入侧
+      // 为空，而不是让一次「空输入」的调用跑出去再失败。
+      const error = new Error('empty transcript: the advisor review was not sent because the conversation snapshot has no readable content')
       error.code = 'EMPTY_TRANSCRIPT'
       throw error
     }
     const prompt = buildAdvisorPrompt({ transcript, turn, steps })
+    // 思考强度收敛到模型真正支持的档位：adapter 对未声明的档位直接抛
+    // UNSUPPORTED_REASONING_EFFORT，不会静默钳制，所以必须在发请求前查。
+    // 查询失败（服务没有 resolveModelInfo、或解析出错）时按「不支持查询」
+    // 处理：保留调用方给的值，让真实请求去决定，不把降级当默认。
+    const requestedReasoning = clampAdvisorReasoning(reasoningEffort)
+    let effectiveReasoning = requestedReasoning
+    let reasoningDowngraded = false
+    try {
+      if (service && typeof service.resolveModelInfo === 'function') {
+        const info = await service.resolveModelInfo(provider, model, signal)
+        const efforts = info && info.reasoning && Array.isArray(info.reasoning.efforts)
+          ? info.reasoning.efforts.map((effort) => effort && effort.id)
+          : []
+        if (efforts.length > 0 && !efforts.includes(requestedReasoning)) {
+          // 不支持请求的档位：优先降到 off（最省），off 也不支持就取第一个。
+          effectiveReasoning = efforts.includes('off') ? 'off' : efforts[0]
+          reasoningDowngraded = true
+          log(`advisor reasoning "${requestedReasoning}" unsupported by ${provider}/${model}; using "${effectiveReasoning}"`)
+        }
+      }
+    } catch {
+      // 查询失败不拦审阅：让真实请求去报错，比在这里替它决定更安全。
+    }
     const controller = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => {
@@ -401,6 +449,7 @@ export function createAdvisorReviewer({ llm, log = () => {}, now = () => Date.no
     }
     let text = ''
     let finished = false
+    let finishReason = null
     const startedAt = now()
     try {
       // Mark the exact options object for the stats listener; the request itself
@@ -411,6 +460,11 @@ export function createAdvisorReviewer({ llm, log = () => {}, now = () => Date.no
         system: ADVISOR_SYSTEM,
         messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
         maxTokens: MAX_OUTPUT_TOKENS,
+        // 顾问默认开启思考（high）：审阅质量取决于它能不能把对话稿想清楚。
+        // 预算已放大到 16384，思考预算由 pi-ai 在模型上限内另行叠加，
+        // 不会再出现「推理吃光预算、正文写不出来」的空回复。
+        // effectiveReasoning 是上面收敛到模型支持档位后的值。
+        reasoningEffort: effectiveReasoning,
         temperature: 0.2,
         signal: controller.signal,
       }, {
@@ -423,6 +477,7 @@ export function createAdvisorReviewer({ llm, log = () => {}, now = () => Date.no
         if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
         if (chunk && chunk.type === 'finish') {
           finished = true
+          finishReason = chunk.reason && typeof chunk.reason.kind === 'string' ? chunk.reason.kind : ''
           const kind = chunk.reason && chunk.reason.kind
           if (kind === 'error' || kind === 'aborted') {
             const failure = chunk.reason && chunk.reason.failure
@@ -457,12 +512,25 @@ export function createAdvisorReviewer({ llm, log = () => {}, now = () => Date.no
       throw error
     }
     const advice = sanitizeAdvice(text)
-    if (advice === '') {
-      // 空输出和 NO_CONCERNS 都按「没有意见」处理，不重复计一次审阅。
-      log(`[wdx-relief] advisor ${provider}/${model} had no concerns`)
-      return { advice: '', noConcerns: true, durationMs: now() - startedAt }
+    const reasoning = {
+      requested: requestedReasoning,
+      effective: effectiveReasoning,
+      downgraded: reasoningDowngraded,
     }
-    return { advice, noConcerns: false, durationMs: now() - startedAt }
+    if (advice === '') {
+      // 空正文要分清两种情况：模型明确回答 NO_CONCERNS 是「没有意见」，
+      // 正常结束；流结束了却什么都没有（只有推理或空白）是退化输出，
+      // 静默吞掉会让日志显示「没有意见」、间隔照常重置，用户永远看不到
+      // 审阅其实没产出。后者按失败抛出，等下一个间隔再试。
+      if (isNoConcerns(text)) {
+        log(`[wdx-relief] advisor ${provider}/${model} had no concerns`)
+        return { advice: '', noConcerns: true, durationMs: now() - startedAt, reasoning }
+      }
+      const error = new Error(`advisor returned no advice (finish: ${finishReason || 'unknown'}); the model answered nothing readable`)
+      error.code = 'EMPTY_ADVICE'
+      throw error
+    }
+    return { advice, noConcerns: false, durationMs: now() - startedAt, reasoning }
   }
 
   return { review }

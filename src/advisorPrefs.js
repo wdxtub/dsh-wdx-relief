@@ -36,8 +36,15 @@ function cleanSessionId(value) {
   return value.trim().slice(0, MAX_SESSION_ID_CHARS)
 }
 
+/** 思考强度合法档位；和 advisor.js 的 ADVISOR_REASONING_LEVELS 保持一致。 */
+const REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+function cleanReasoning(value) {
+  return REASONING_LEVELS.includes(value) ? value : ''
+}
+
 function emptyDefaults() {
-  return { provider: '', model: '', enabled: null }
+  return { provider: '', model: '', enabled: null, reasoning: '' }
 }
 
 function normalizeDefaults(source) {
@@ -46,6 +53,7 @@ function normalizeDefaults(source) {
     provider: cleanRef(parsed.provider),
     model: cleanRef(parsed.model),
     enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : null,
+    reasoning: cleanReasoning(parsed.reasoning),
   }
 }
 
@@ -60,9 +68,13 @@ function normalizeSession(source) {
   if (typeof source.enabled === 'boolean' || source.enabled === null) {
     entry.enabled = typeof source.enabled === 'boolean' ? source.enabled : null
   }
+  // 思考强度是会话级覆盖：只有显式设置过（合法档位或空串=回落默认）才存。
+  if (typeof source.reasoning === 'string') {
+    entry.reasoning = cleanReasoning(source.reasoning)
+  }
   entry.updatedAt = typeof source.updatedAt === 'number' && Number.isFinite(source.updatedAt) ? source.updatedAt : 0
   // 一个只有时间戳的条目没有意义。
-  if (!('provider' in entry) && !('enabled' in entry)) return null
+  if (!('provider' in entry) && !('enabled' in entry) && !('reasoning' in entry)) return null
   return entry
 }
 
@@ -244,6 +256,25 @@ export function createAdvisorPrefs({ file, log = () => {} }) {
       } else {
         const entry = ensureSession(id)
         entry.enabled = typeof value === 'boolean' ? value : null
+        entry.updatedAt = Date.now()
+        pruneSessions()
+      }
+      return save() ? true : false
+    },
+
+    /**
+     * 设置思考强度。sessionId 为空时改默认；否则只改这条会话。
+     * 传空串表示「回落默认」，存成空串以便和「没设过」区分。
+     */
+    setReasoning(sessionId, value) {
+      const id = cleanSessionId(sessionId)
+      const reasoning = cleanReasoning(value)
+      if (id === '') {
+        defaults = { ...defaults, reasoning }
+        defaultsKnown = true
+      } else {
+        const entry = ensureSession(id)
+        entry.reasoning = reasoning
         entry.updatedAt = Date.now()
         pruneSessions()
       }

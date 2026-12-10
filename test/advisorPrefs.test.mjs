@@ -18,7 +18,7 @@ test('v1 global prefs migrate to defaults, and sessions inherit until overridden
   writeFileSync(file, JSON.stringify({ version: 1, provider: 'p', model: 'm', enabled: true }))
   const prefs = createAdvisorPrefs({ file })
   assert.equal(prefs.defaultsKnown(), true)
-  assert.deepEqual(prefs.defaults(), { provider: 'p', model: 'm', enabled: true })
+  assert.deepEqual(prefs.defaults(), { provider: 'p', model: 'm', enabled: true, reasoning: '' })
   assert.equal(prefs.session('session-a'), null)
 
   prefs.setSelection('session-a', { provider: 'p', model: 'strong' })
@@ -26,7 +26,7 @@ test('v1 global prefs migrate to defaults, and sessions inherit until overridden
   assert.equal(a.provider, 'p')
   assert.equal(a.model, 'strong')
   // defaults 不被会话动作改动。
-  assert.deepEqual(prefs.defaults(), { provider: 'p', model: 'm', enabled: true })
+  assert.deepEqual(prefs.defaults(), { provider: 'p', model: 'm', enabled: true, reasoning: '' })
   assert.equal(prefs.session('session-b'), null)
 
   prefs.setEnabled('session-a', true)
@@ -73,7 +73,7 @@ test('toggling the default switch does not mark the model selection as configure
 
   const reloaded = createAdvisorPrefs({ file })
   assert.equal(reloaded.selectionKnown(), true)
-  assert.deepEqual(reloaded.defaults(), { provider: 'p', model: 'm', enabled: false })
+  assert.deepEqual(reloaded.defaults(), { provider: 'p', model: 'm', enabled: false, reasoning: '' })
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -107,14 +107,14 @@ test('clearing a session keeps the defaults; clearing defaults keeps session ove
   prefs.setSelection('', { provider: 'p', model: 'm' })
   prefs.setSelection('session-a', { provider: 'p', model: 'a' })
   prefs.setEnabled('session-a', true)
-  assert.deepEqual(prefs.defaults(), { provider: 'p', model: 'm', enabled: true })
+  assert.deepEqual(prefs.defaults(), { provider: 'p', model: 'm', enabled: true, reasoning: '' })
 
   prefs.clear('session-a')
   assert.equal(prefs.session('session-a'), null)
-  assert.deepEqual(prefs.defaults(), { provider: 'p', model: 'm', enabled: true })
+  assert.deepEqual(prefs.defaults(), { provider: 'p', model: 'm', enabled: true, reasoning: '' })
 
   prefs.clear('')
-  assert.deepEqual(prefs.defaults(), { provider: '', model: '', enabled: null })
+  assert.deepEqual(prefs.defaults(), { provider: '', model: '', enabled: null, reasoning: '' })
   assert.equal(prefs.defaultsKnown(), true)
   rmSync(root, { recursive: true, force: true })
 })

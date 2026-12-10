@@ -2579,6 +2579,80 @@ test('log tab renders per-model usage stats and the request structure toggle', (
   assert.match(expanded, /温度 0\.2/)
 })
 
+test('log tab shows dashes for a failed call whose usage carried no tokens', () => {
+  // 截图里的场景：顾问调用失败，pi-ai 错误事件带了全 0 的 usage chunk，
+  // usageCalls=1 但 token 全是 0。卡片必须显示「—」，不能显示「输入 0」。
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load(spec) { loaded = spec } } }, console, setTimeout, clearTimeout, AbortController }
+  runInNewContext(code, sandbox)
+
+  const stats = {
+    main: { calls: 0, usageCalls: 0, errors: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, provider: '', model: '', durationMs: 0, avgTtftMs: null, tokensPerSecond: null, lastAt: 0 },
+    advisor: {
+      provider: 'volc-ap', model: 'deepseek-v4.1-flash',
+      calls: 1, usageCalls: 1, usageKnown: false, errors: 1,
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
+      durationMs: 2300, avgTtftMs: null, tokensPerSecond: null, lastAt: 1,
+    },
+    summary: { calls: 0, usageCalls: 0, errors: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, provider: '', model: '', durationMs: 0, avgTtftMs: null, tokensPerSecond: null, lastAt: 0 },
+    input: { main: null, advisor: null, summary: null },
+    updatedAt: 1,
+  }
+  let calls = 0
+  const react = {
+    createElement(type, props, ...children) { return { type, props: props || {}, children } },
+    useState(initial) {
+      calls += 1
+      if (calls === 1) return [{ status: 'ready', items: [], error: '', stats: stats }, () => {}]
+      if (calls === 2) return [null, () => {}]
+      if (calls === 3) return ['', () => {}]
+      if (calls === 4) return [{}, () => {}]
+      if (calls === 5) return [false, () => {}]
+      return [initial, () => {}]
+    },
+    useEffect() {},
+    useRef(value) { return { current: value } },
+    useLayoutEffect() {},
+  }
+  const client = loaded.factory((id) => {
+    if (id === 'react') return react
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`unexpected require: ${id}`)
+  })
+
+  const section = client.TraceSection({ sessionId: 's1', t: (key) => key })
+  const json = JSON.stringify(section)
+  // 输入/输出/缓存读三格都必须是「—」，不能出现「输入 0」这种假数字。
+  assert.doesNotMatch(json, /输入[^"]*"v"[^}]*0/)
+  assert.match(json, /volc-ap\/deepseek-v4\.1-flash/)
+  // 找到顾问卡片（wdxl-stat 节点，头部带 volc-ap 模型名），逐格核对值。
+  let advisorCard = null
+  ;(function collect(node) {
+    if (advisorCard !== null || node === null || node === undefined) return
+    if (Array.isArray(node)) { node.forEach(collect); return }
+    if (typeof node !== 'object') return
+    if (node.props && node.props.className === 'wdxl-stat' && JSON.stringify(node).includes('volc-ap')) {
+      advisorCard = node
+      return
+    }
+    collect(node.children)
+  })(section)
+  assert.ok(advisorCard, '顾问卡片要渲染出来')
+  const values = []
+  ;(function collect(node) {
+    if (node === null || node === undefined) return
+    if (Array.isArray(node)) { node.forEach(collect); return }
+    if (typeof node === 'string') { values.push(node); return }
+    if (typeof node === 'object' && node.props) collect(node.children)
+  })(advisorCard)
+  const inputIndex = values.indexOf('输入')
+  assert.ok(inputIndex >= 0, '卡片里要有「输入」标签')
+  assert.equal(values[inputIndex + 1], '—', '失败且无真实 usage 时输入显示「—」')
+  const outputIndex = values.indexOf('输出')
+  assert.equal(values[outputIndex + 1], '—', '输出同样显示「—」')
+})
+
 test('a Host fallback progress entry names its source in the panel', () => {
   const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   let loaded = null

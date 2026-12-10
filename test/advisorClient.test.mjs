@@ -68,6 +68,7 @@ function loadClient(options = {}) {
     SettingsFormModel,
     IconChevronDownOutlineRegular: function Chevron() {},
     IconCheckOutlineRegular: function Check() {},
+    IconChevronRightOutlineRegular: function ChevronRight() {},
   }
   const client = loaded.factory((id) => {
     if (id === 'react') return react
@@ -125,7 +126,7 @@ test('advisor selection lives on the composer chip, not in the model menu', () =
   assert.equal(chip.options.name, 'conversation.input.right')
 })
 
-test('advisor picker opens from the chip and lists None without models', () => {
+test('advisor picker opens from the chip with two-row summary (model + reasoning entries)', () => {
   const { client, registrations } = loadClient()
   const picker = registrations.find((entry) => entry.options.id === 'wdx-advisor-picker')
   assert.ok(picker)
@@ -142,12 +143,22 @@ test('advisor picker opens from the chip and lists None without models', () => {
   const card = flat(backdrop.children)[0]
   assert.equal(card.props.role, 'dialog')
   const cardChildren = flat(card.children)
+
+  // 首屏（top 视图）：两行摘要入口「模型 ›」「推理等级 ›」，不直接铺模型列表。
+  // 与宿主模型选择器首屏结构一致（menu.model + menu.effort 两行 cell）。
   const list = cardChildren.find((child) => child && child.props && child.props.className === 'wdxa-list')
-  assert.ok(list)
-  const none = flat(list.children).find((child) => child && child.props && child.props.key === 'none')
-  assert.ok(none)
-  const noneChildren = flat(none.children)
-  assert.equal(noneChildren[1].children[0], '不用顾问')
+  assert.ok(list, 'top view has a list container')
+  const topChildren = flat(list.children)
+  const modelRow = topChildren.find((child) => child && child.props && child.props.key === 'modelRow')
+  assert.ok(modelRow, 'top view has a model entry row')
+  assert.equal(modelRow.props.className, 'wdxa-entryRow')
+  assert.equal(typeof modelRow.props.onClick, 'function', 'model row is clickable')
+  const reasoningRow = topChildren.find((child) => child && child.props && child.props.key === 'reasoningRow')
+  assert.ok(reasoningRow, 'top view has a reasoning entry row')
+  assert.equal(reasoningRow.props.className, 'wdxa-entryRow')
+  assert.equal(typeof reasoningRow.props.onClick, 'function', 'reasoning row is clickable')
+  // 首屏只有两行入口，没有模型选项或「不用顾问」。
+  assert.equal(topChildren.length, 2, 'top view has exactly two entry rows')
 })
 
 test('advisor picker flips below the anchor when space above is short', () => {
@@ -244,7 +255,7 @@ test('advisor picker hangs off the advisor chip, not the top of the screen', () 
 
   // 牌在输入框右下、离顶足够：贴着芯片右缘向上弹。
   const above = mountWithChip({ top: 560, bottom: 592, right: 880, left: 700 }, 500)
-  assert.equal(above.style.width, '340px')
+  assert.equal(above.style.width, '260px')
   assert.equal(above.style.right, '20px', '弹层右缘对齐芯片')
   assert.equal(above.style.left, 'auto')
   assert.equal(above.style.maxHeight, '488px', '锚点到芯片顶 488px')

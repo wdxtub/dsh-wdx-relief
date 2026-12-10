@@ -606,6 +606,110 @@ test('model failure leaves the main step untouched and waits for the next interv
   assert.equal(host.streamCalls(), 1)
 })
 
+test('an empty transcript never reaches the model: the review fails without a call', async () => {
+  const host = createHost()
+  // 把会话清空：deriveMessages 返回空数组，transcript 必为空。
+  host.session.deriveMessages = () => []
+  apply(host.ctx, config())
+  await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
+  await host.dispatchPreStep(preStepPayload(host, 11))
+  assert.equal(host.streamCalls(), 0, '空 transcript 不允许发起顾问调用')
+  const trace = await callRoute(host, TRACE_PATH, { sessionId: 'session-advisor' })
+  const failure = trace.items.find((item) => item.kind === 'advisor' && item.event === 'error')
+  assert.ok(failure, '日志里要写明审阅失败')
+  assert.ok(String(failure.text).includes('EMPTY_TRANSCRIPT') || String(failure.detail).includes('EMPTY_TRANSCRIPT'),
+    `失败详情要带 EMPTY_TRANSCRIPT，实际是 ${JSON.stringify(failure)}`)
+})
+
+test('a stream that finishes with no readable text fails instead of reporting no concerns', async () => {
+  // 模型只回了推理（或空白）就正常结束：这不是 NO_CONCERNS，是退化输出。
+  // 静默吞掉会让日志显示「没有意见」、间隔照常重置。
+  const host = createHost({ outputs: ['NO_CONCERNS'] })
+  // 覆盖 stream：先发 reasoning，再正常 finish，没有任何 text-delta。
+  host.session.deriveMessages = () => [userMessage('修一下失败的测试')]
+  apply(host.ctx, config())
+  await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
+  const realStream = host.ctx.get('llm').stream
+  host.ctx.get = (name) => {
+    if (name === 'llm') {
+      return {
+        listProviders: () => [{ id: 'p', name: 'Provider' }],
+        listModels: async () => [{ id: 'm', name: 'M4' }, { id: 'strong', name: 'M4 High' }],
+        stream(options) {
+          host.calls.push({ type: 'stream', options })
+          return (async function* () {
+            yield { type: 'reasoning-delta', text: 'thinking about the test failure…' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        },
+      }
+    }
+    return realStream(name)
+  }
+  await host.dispatchPreStep(preStepPayload(host, 11))
+  assert.equal(host.appended.length, 0, '空正文不注入会话')
+  const trace = await callRoute(host, TRACE_PATH, { sessionId: 'session-advisor' })
+  const failure = trace.items.find((item) => item.kind === 'advisor' && item.event === 'error')
+  assert.ok(failure, '空正文必须记成失败，而不是「没有意见」')
+  assert.ok(String(failure.detail).includes('EMPTY_ADVICE'),
+    `失败详情要带 EMPTY_ADVICE，实际是 ${JSON.stringify(failure)}`)
+  const noConcerns = trace.items.find((item) => item.kind === 'advisor' && item.noConcerns === true)
+  assert.equal(noConcerns, undefined, '不能同时出现「没有意见」记录')
+})
+
+test('the advisor request defaults to high reasoning with a 16384 output budget', async () => {
+  const host = createHost()
+  apply(host.ctx, config())
+  await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
+  await host.dispatchPreStep(preStepPayload(host, 11))
+  const stream = host.calls.find((call) => call.type === 'stream').options
+  // 默认 high：顾问默认要思考，预算放大到 16384 给它留足空间。
+  assert.equal(stream.reasoningEffort, 'high')
+  assert.equal(stream.maxTokens, 16384)
+})
+
+test('a session can override the advisor reasoning level', async () => {
+  const host = createHost()
+  apply(host.ctx, config())
+  await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
+  await callRoute(host, ADVISOR_PATH, { action: 'set-reasoning', sessionId: 'session-advisor', reasoning: 'low' })
+  await host.dispatchPreStep(preStepPayload(host, 11))
+  const stream = host.calls.find((call) => call.type === 'stream').options
+  assert.equal(stream.reasoningEffort, 'low', '会话覆盖要生效')
+})
+
+test('an unsupported reasoning level is downgraded instead of failing the review', async () => {
+  // volc-ap 那类模型只声明 low/high/max：请求 off 会被 adapter 拒绝。
+  // 顾问必须在发请求前查模型支持档位并降级，不能把失败当默认。
+  const host = createHost()
+  apply(host.ctx, config())
+  // 给 llm 服务加 resolveModelInfo：模型只支持 high。
+  const realGet = host.ctx.get
+  host.ctx.get = (name) => {
+    if (name === 'llm') {
+      return {
+        listProviders: () => [{ id: 'p', name: 'Provider' }],
+        listModels: async () => [{ id: 'm', name: 'M4' }, { id: 'strong', name: 'M4 High' }],
+        resolveModelInfo: async () => ({
+          provider: 'p', id: 'strong', name: 'M4 High',
+          reasoning: { efforts: [{ id: 'high', name: 'High' }] },
+        }),
+        stream: realGet('llm').stream,
+      }
+    }
+    return realGet(name)
+  }
+  await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
+  await callRoute(host, ADVISOR_PATH, { action: 'set-reasoning', sessionId: 'session-advisor', reasoning: 'off' })
+  await host.dispatchPreStep(preStepPayload(host, 11))
+  const stream = host.calls.find((call) => call.type === 'stream').options
+  assert.equal(stream.reasoningEffort, 'high', 'off 不被支持时降级到模型支持的档位')
+  const trace = await callRoute(host, TRACE_PATH, { sessionId: 'session-advisor' })
+  const done = trace.items.find((item) => item.kind === 'advisor' && item.event === 'done')
+  assert.ok(done, '审阅要成功记录')
+  assert.ok(String(done.detail).includes('off 不被模型支持'), `trace 要写明降级，实际是 ${done.detail}`)
+})
+
 test('disabled advisor or no selection performs no model call', async () => {
   const off = createHost()
   apply(off.ctx, config({ advisor: false }))

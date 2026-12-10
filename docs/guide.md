@@ -50,6 +50,7 @@ B 会话。只有没有当前会话时改的才是「默认」（新会话/未�
 | `advisorInterval` | `10` | 主模型每走多少步顾问审阅一次，1–100；数字越小越勤，也更慢、更费 token |
 | `advisorProvider` | `''` | 顾问模型的**默认**提供方；会话自己的选择存在本地 `advisor.json` 的会话覆盖里 |
 | `advisorModel` | `''` | 顾问模型的**默认** id；同上 |
+| `advisorReasoning` | `high` | 顾问思考强度（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）；会话自己的选择存在本地 `advisor.json` 的会话覆盖里。模型不支持某档时自动降到它支持的档位 |
 | `recapStallSeconds` | `600` | 进度记录间隔（秒），60–3600 |
 | `pendingTurns` | `3` | 「待跟进」窗口：最近 N 轮，1–20；高级设置 |
 | `recapActivity` | `false` | 活动流水开关：读文件 / 跑命令 / 改代码，本地生成 |
@@ -89,6 +90,7 @@ bundle 层只声明入口和输入层的开关，其余字段由 schema 默认�
         advisorInterval: 10
         advisorProvider: ''
         advisorModel: ''
+        advisorReasoning: high
         toolRepair: true
         toolRepairJson: true
         toolRepairLang: zh

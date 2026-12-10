@@ -205,3 +205,36 @@ test('failed calls with no first token do not pollute TTFT or tokens-per-second'
   assert.equal(snap.main.avgTtftMs, 1, 'only the call with a real first token counts')
   assert.ok(Math.abs(snap.main.tokensPerSecond - 10000) < 1, 'failed call does not inflate decode time')
 })
+
+test('all-zero usage from a failed call is not treated as known token data', () => {
+  // pi-ai 的错误事件也发 usage chunk；网关失败时常常是全 0。
+  // 这种 usage 不能让日志页把「输入 0」当成已知事实显示。
+  const stats = createLlmStats()
+  stats.record({
+    sessionId: 's', kind: 'advisor', provider: 'p', model: 'a',
+    startedAt: 1, endedAt: 2, firstTokenAt: 0,
+    usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    error: 'an empty reply',
+  })
+  const snap = stats.snapshot('s')
+  assert.equal(snap.advisor.calls, 1)
+  assert.equal(snap.advisor.usageCalls, 1, 'usage chunk 确实到达，计数不变')
+  assert.equal(snap.advisor.usageKnown, false, '全 0 usage 不是已知 token 数据')
+  assert.equal(snap.advisor.inputTokens, 0)
+
+  // 同一次调用如果带了真实 token，就是已知。
+  stats.record({
+    sessionId: 's2', kind: 'advisor', provider: 'p', model: 'a',
+    startedAt: 1, endedAt: 2, firstTokenAt: 1,
+    usage: { inputTokens: 100, outputTokens: 5 },
+  })
+  assert.equal(stats.snapshot('s2').advisor.usageKnown, true)
+
+  // 只有缓存读、没有输入输出的调用也算已知。
+  stats.record({
+    sessionId: 's3', kind: 'main', provider: 'p', model: 'm',
+    startedAt: 1, endedAt: 2, firstTokenAt: 1,
+    usage: { cacheReadTokens: 50 },
+  })
+  assert.equal(stats.snapshot('s3').main.usageKnown, true)
+})

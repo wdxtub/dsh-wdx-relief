@@ -197,6 +197,7 @@ function emptyBucket() {
     outputForTps: 0,
     lastAt: 0,
     lastError: '',
+    usageKnown: false,
   }
 }
 
@@ -206,6 +207,9 @@ function publicBucket(bucket) {
     model: bucket.model,
     calls: bucket.calls,
     usageCalls: bucket.usageCalls,
+    // token 数是否「已知」：失败调用常带全 0 的 usage chunk（pi-ai 错误事件
+    // 也发 usage），全 0 不是已知事实；前端靠这个字段决定显示数字还是「—」。
+    usageKnown: bucket.usageKnown,
     errors: bucket.errors,
     lastError: bucket.lastError,
     inputTokens: bucket.inputTokens,
@@ -218,6 +222,20 @@ function publicBucket(bucket) {
     tokensPerSecond: bucket.decodeMs > 0 && bucket.outputForTps > 0 ? bucket.outputForTps / (bucket.decodeMs / 1000) : null,
     lastAt: bucket.lastAt,
   }
+}
+
+/**
+ * 这次调用的 usage 有没有携带任何真实 token 信息。
+ * pi-ai 在错误事件里也会发 usage chunk（dsh-llm-pi-ai stream.ts 的 error 分支），
+ * 网关失败时常常是全 0；这种 usage 不能让卡片把「输入 0」当成已知事实显示。
+ */
+export function usageHasTokens(usage) {
+  if (usage === null || typeof usage !== 'object') return false
+  for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
+    const value = usage[key]
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return true
+  }
+  return false
 }
 
 export function createLlmStats({ now = () => Date.now(), sessionLimit = MAX_SESSIONS } = {}) {
@@ -271,6 +289,9 @@ export function createLlmStats({ now = () => Date.now(), sessionLimit = MAX_SESS
 
     bucket.calls += 1
     if (usage !== null) bucket.usageCalls += 1
+    // 只有携带真实 token 的 usage 才算「已知」：失败调用带的全 0 usage
+    // 不能把卡片从「—」变成「输入 0」。
+    if (usageHasTokens(usage)) bucket.usageKnown = true
     if (typeof call.error === 'string' && call.error !== '') {
       bucket.errors += 1
       bucket.lastError = call.error.slice(0, 300)

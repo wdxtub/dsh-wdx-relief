@@ -30,9 +30,12 @@ import {
   DEFAULT_ADVISOR_INTERVAL,
   ADVISOR_GUARD_STEPS,
   ADVISOR_GUARD_REPEAT,
+  ADVISOR_REASONING_LEVELS,
+  DEFAULT_ADVISOR_REASONING,
   adviceFingerprint,
   advisorMatchesMain,
   clampAdvisorInterval,
+  clampAdvisorReasoning,
   completedSteps,
   buildAdvisorContextMessage,
   createAdvisorReviewer,
@@ -110,6 +113,10 @@ export const Config = Schema.object({
     .default('')
     .volatile()
     .description('顾问模型的默认 id；每条会话可以单独覆盖，会话选择存在本地偏好里'),
+  advisorReasoning: Schema.string()
+    .default(DEFAULT_ADVISOR_REASONING)
+    .volatile()
+    .description('顾问思考强度（off/minimal/low/medium/high/xhigh/max）；每条会话可以单独覆盖，会话选择存在本地偏好里。默认 high：审阅质量取决于顾问能不能把对话稿想清楚'),
   pendingTurns: Schema.number()
     .default(3)
     .volatile()
@@ -392,6 +399,16 @@ export function apply(ctx, config) {
     }
     const overrideEnabled = override !== null && typeof override.enabled === 'boolean'
     const defaultEnabled = defaultsKnown && typeof defaults.enabled === 'boolean'
+    // 思考强度：会话显式覆盖 > 默认（advisor.json defaults，若设置过）> 插件 Config。
+    // 和 provider/model 一样，「没设过」回落到 Config；Config 也没有时用插件默认。
+    let reasoning = ''
+    if (override !== null && Object.prototype.hasOwnProperty.call(override, 'reasoning')) {
+      reasoning = override.reasoning
+    } else if (defaultsKnown && defaults.reasoning !== '') {
+      reasoning = defaults.reasoning
+    } else {
+      reasoning = readVolatile(config, 'advisorReasoning') || ''
+    }
     return {
       enabled: overrideEnabled
         ? override.enabled
@@ -400,6 +417,29 @@ export function apply(ctx, config) {
       interval: clampAdvisorInterval(readVolatile(config, 'advisorInterval')),
       provider,
       model,
+      reasoning: clampAdvisorReasoning(reasoning),
+    }
+  }
+
+  /**
+   * 当前顾问模型实际支持的思考强度档位（如 ['low','high','max']）。
+   * 弹层据此渲染选项：只列模型真正支持的档位，不出现「选了却被静默降级」的入口。
+   * 查询失败或模型未选时返回 null：前端回落到全部档位 + host 侧降级兜底。
+   */
+  const advisorSupportedReasoning = async (provider, model) => {
+    if (provider === '' || model === '') return null
+    const llm = ctx.get('llm')
+    if (!llm || typeof llm.resolveModelInfo !== 'function') return null
+    try {
+      const info = await llm.resolveModelInfo(provider, model, AbortSignal.timeout(5000))
+      const efforts = info && info.reasoning && Array.isArray(info.reasoning.efforts)
+        ? info.reasoning.efforts.map((effort) => effort && effort.id).filter((id) => typeof id === 'string')
+        : []
+      const defaultEffort = info && info.reasoning && typeof info.reasoning.defaultEffort === 'string'
+        ? info.reasoning.defaultEffort : ''
+      return { efforts, defaultEffort }
+    } catch {
+      return null
     }
   }
 
@@ -446,6 +486,7 @@ export function apply(ctx, config) {
         if (typeof patch.enabled === 'boolean') next.advisor = patch.enabled
         if (typeof patch.provider === 'string') next.advisorProvider = patch.provider
         if (typeof patch.model === 'string') next.advisorModel = patch.model
+        if (typeof patch.reasoning === 'string') next.advisorReasoning = patch.reasoning
         return next
       })
       return true
@@ -856,6 +897,12 @@ export function apply(ctx, config) {
       return entry !== null
         && (Object.prototype.hasOwnProperty.call(entry, 'provider') || Object.prototype.hasOwnProperty.call(entry, 'model'))
     }
+    /** 思考强度有没有被显式覆盖；默认层看 defaults 是否设置过。 */
+    const reasoningOverriddenOf = (id) => {
+      if (id === '') return advisorPrefs.defaultsKnown() && advisorPrefs.defaults().reasoning !== ''
+      const entry = advisorPrefs.session(id)
+      return entry !== null && Object.prototype.hasOwnProperty.call(entry, 'reasoning')
+    }
     if (action === 'set') {
       const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
       const model = typeof body.model === 'string' ? body.model.trim() : ''
@@ -866,7 +913,7 @@ export function apply(ctx, config) {
       // 只有默认层才同步 Config；会话选择写进 advisor.json 的会话条目。
       if (targetSession === '') {
         const next = advisorSettings('')
-        await persistAdvisorConfig({ enabled: next.enabled, provider: next.provider, model: next.model })
+        await persistAdvisorConfig({ enabled: next.enabled, provider: next.provider, model: next.model, reasoning: next.reasoning })
       }
     } else if (action === 'enable') {
       if (typeof body.enabled === 'boolean') {
@@ -885,12 +932,22 @@ export function apply(ctx, config) {
           await persistAdvisorConfig({ enabled: next.enabled, provider: next.provider, model: next.model })
         }
       }
+    } else if (action === 'set-reasoning') {
+      // 思考强度单独一个动作：它不依赖模型选择，模型还没选时也应能先设好。
+      const reasoning = typeof body.reasoning === 'string' ? body.reasoning.trim() : ''
+      persisted = advisorPrefs.setReasoning(targetSession, reasoning) && persisted
+      clearAdvisorGuard(targetSession)
+      // 默认层同步 Config；会话层只写 advisor.json 的会话条目。
+      if (targetSession === '') {
+        const next = advisorSettings('')
+        await persistAdvisorConfig({ reasoning: next.reasoning })
+      }
     } else if (action === 'reset') {
       persisted = advisorPrefs.clear(targetSession) && persisted
       clearAdvisorGuard(targetSession)
       if (targetSession === '') {
         // 清空默认是明确写空串；不能回读 Config，否则会把刚清掉的值又写回去。
-        await persistAdvisorConfig({ provider: '', model: '' })
+        await persistAdvisorConfig({ provider: '', model: '', reasoning: '' })
       }
     }
     const settings = advisorSettings(targetSession)
@@ -916,8 +973,10 @@ export function apply(ctx, config) {
         enabled: settings.enabled,
         mode: settings.mode,
         interval: settings.interval,
+        reasoning: settings.reasoning,
         saved: provider !== '' && model !== '',
         overridden: overriddenOf(targetSession),
+        reasoningOverridden: reasoningOverriddenOf(targetSession),
         persisted,
       }
     }
@@ -967,8 +1026,11 @@ export function apply(ctx, config) {
       enabled: settings.enabled,
       mode: settings.mode,
       interval: settings.interval,
+      reasoning: settings.reasoning,
+      reasoningSupported: await advisorSupportedReasoning(settings.provider, settings.model),
       saved: provider !== '' && model !== '',
       overridden: overriddenOf(targetSession),
+      reasoningOverridden: reasoningOverriddenOf(targetSession),
       persisted,
     }
   }
@@ -1202,6 +1264,7 @@ export function apply(ctx, config) {
           step,
           steps,
           signal: payload.signal,
+          reasoningEffort: settings.reasoning,
         })
         if (result.advice !== '') {
           const fingerprint = adviceFingerprint(result.advice)
@@ -1247,7 +1310,14 @@ export function apply(ctx, config) {
             turn,
             step,
             text: result.advice,
-            detail: `距上次审阅 ${steps} 步 · 建议 ${result.advice.length} 字 · 已写进会话`,
+            detail: [
+              `距上次审阅 ${steps} 步`,
+              `建议 ${result.advice.length} 字`,
+              '已写进会话',
+              result.reasoning && result.reasoning.downgraded
+                ? `思考强度 ${result.reasoning.requested} 不被模型支持，已降到 ${result.reasoning.effective}`
+                : `思考强度 ${result.reasoning ? result.reasoning.effective : settings.reasoning}`,
+            ].join(' · '),
             model: advisorModelLabel(settings.provider, settings.model),
             durationMs: result.durationMs,
           })

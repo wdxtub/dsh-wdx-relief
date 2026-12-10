@@ -59,6 +59,7 @@ window.__ModuleLoader__.load({
     var STYLE_OPTIONS = ['default', 'professional', 'friendly', 'blunt', 'follow']
     var DEFAULT_TAB_VALUES = ['recaps', 'btw', 'trace']
     var ADVISOR_MODE_VALUES = ['periodic']
+    var ADVISOR_REASONING_VALUES = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
     // ------------------------------------------------------------------ CSS
 
@@ -269,21 +270,27 @@ window.__ModuleLoader__.load({
       '.wdxa-chipDotCompact{width:5px;height:5px}',
       '.wdxa-backdrop{position:absolute;bottom:calc(100% + 4px);left:0;right:0;z-index:100;display:flex;justify-content:center}',
       '.wdxa-backdropBelow{bottom:auto;top:calc(100% + 4px)}',
-      '.wdxa-card{box-sizing:border-box;width:min(340px,100%);max-height:min(520px,60vh);border:0;border-radius:var(--dsw-radius-lg);background:var(--dsw-specific-menu,var(--dsw-alias-bg-base));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);flex-direction:column;display:flex;overflow:hidden}',
+      '.wdxa-card{box-sizing:border-box;width:min(260px,100%);max-height:min(520px,60vh);border:0;border-radius:var(--dsw-radius-lg);background:var(--dsw-specific-menu,var(--dsw-alias-bg-base));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);flex-direction:column;display:flex;overflow:hidden}',
       '.wdxa-head{padding:14px 16px 8px;display:flex;flex-direction:column;gap:2px}',
       '.wdxa-title{font-size:14px;line-height:20px;font-weight:600}',
       '.wdxa-hint{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}',
       '.wdxa-list{flex:1;min-height:0;overflow-y:auto;padding:4px 8px 8px;display:flex;flex-direction:column;gap:1px}',
-      '.wdxa-option{box-sizing:border-box;width:100%;border:0;background:0 0;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;font-size:13px;line-height:20px;align-items:center;gap:8px;padding:7px 8px;border-radius:var(--dsw-radius-md);display:flex;text-align:left}',
+      '.wdxa-option{box-sizing:border-box;width:100%;border:0;background:0 0;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;font-size:13px;line-height:18px;align-items:center;gap:6px;padding:5px 7px;border-radius:var(--dsw-radius-md);display:flex;text-align:left;min-height:34px}',
       '@media (hover:hover){.wdxa-option:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
       '.wdxa-option:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);outline-offset:-1px}',
       '.wdxa-optionSticky{position:sticky;top:0;z-index:1;background:var(--dsw-specific-menu,var(--dsw-alias-bg-base))}',
       '.wdxa-check{flex:none;width:14px;color:var(--dsw-alias-state-success-primary);display:inline-flex;justify-content:center}',
-      '.wdxa-optionName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.wdxa-optionProvider{color:var(--dsw-alias-label-caption);flex:none;margin-left:auto;font-size:11px;line-height:16px}',
-      '.wdxa-foot{border-top:.5px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-tertiary);padding:8px 16px 10px;font-size:11px;line-height:16px}',
+      '.wdxa-optionName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:18px}',
+      '.wdxa-optionProvider{color:var(--dsw-alias-label-tertiary);flex:none;margin-left:auto;font-size:12px;line-height:16px}',
       '.wdxa-note{padding:12px 16px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}',
       '.wdxa-error{color:var(--dsw-alias-state-error-primary);padding:4px 16px 8px;font-size:11px;line-height:16px}',
+      '.wdxa-entryRow{box-sizing:border-box;width:100%;border:0;background:0 0;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;font-size:13px;line-height:20px;height:34px;align-items:center;gap:6px;padding:0 8px;border-radius:var(--dsw-radius-md);display:flex;text-align:left}',
+      '.wdxa-entryRow:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+      '.wdxa-entryRow:disabled{cursor:default;opacity:.5}',
+      '.wdxa-entryLabel{flex:none;white-space:nowrap}',
+      '.wdxa-entryValue{color:var(--dsw-alias-label-tertiary);margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;flex:auto}',
+      '.wdxa-entryChevron{width:12px;height:12px;color:var(--dsw-alias-menu-icon);flex:none;display:inline-flex;align-items:center;justify-content:center}',
+      '.wdxa-backRow{box-sizing:border-box;width:100%;border:0;background:0 0;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;font-size:12px;line-height:18px;padding:6px 8px;display:flex;align-items:center;gap:4px;border-bottom:.5px solid var(--dsw-alias-border-l2);margin-bottom:4px}',
       '.wdxl-toolbar{align-items:center;flex-wrap:wrap;gap:6px 10px;display:flex}',
       '.wdxl-status{color:var(--dsw-alias-label-tertiary);min-width:0;font-size:11px;line-height:16px}',
       '.wdxl-spacer{margin-left:auto}',
@@ -357,6 +364,16 @@ window.__ModuleLoader__.load({
       'settings.advisorInterval.title': '审阅间隔',
       'settings.advisorInterval.description': '主模型每走这么多步，顾问审阅一次。数字越小检查越勤，但更慢、更费电量（全局设置，保存后对所有会话生效）。',
       'settings.advisorInterval.unit': '步',
+      'settings.advisorReasoning.title': '顾问思考强度',
+      'settings.advisorReasoning.description': '顾问审阅前思考多久。越高审阅越仔细，但更慢、更费 token；模型不支持某档时会自动降到它支持的档位（当前会话设置，选完立即生效）。',
+      'settings.advisorReasoning.default': '默认（high）',
+      'settings.advisorReasoning.off': '不思考',
+      'settings.advisorReasoning.minimal': '最少',
+      'settings.advisorReasoning.low': '低',
+      'settings.advisorReasoning.medium': '中',
+      'settings.advisorReasoning.high': '高',
+      'settings.advisorReasoning.xhigh': '很高',
+      'settings.advisorReasoning.max': '最高',
       'settings.advisor.note': '顾问只读当前对话快照，不调用任何工具；建议会作为运行时上下文进入主模型，并记录在「会话回顾」的审阅里。',
       'settings.advisor.saveFirst': '先保存当前设置失败；请重试后再改顾问。',
       'settings.advisorModel.title': '顾问模型',
@@ -578,16 +595,28 @@ window.__ModuleLoader__.load({
       'advisor.chipFailed': '读取失败',
       'advisor.chipSameMain': '当前顾问和主模型是同一个模型，不会审阅；点一下换一个',
       'advisor.unselected': '未选顾问',
+      'advisor.modelLabel': '模型',
+      'advisor.modelListTitle': '选择顾问模型',
+      'advisor.backToAdvisor': '选择顾问',
       'advisor.chipFailedTitle': '顾问目录读取失败；点一下重试',
       'advisor.emptySameModel': '主模型已经是 DeepSeek，不用再选 DeepSeek 做顾问；换个别的模型再选。',
       'advisor.disabled': '未启用',
       'advisor.none': '不用顾问',
       'advisor.loading': '正在读取模型目录…',
       'advisor.empty': '暂无可用模型',
-      'advisor.footer': '顾问只读当前对话、不调用工具；主模型每走 {steps} 步审阅一次。',
-      'advisor.footerNone': '未选择顾问模型时不会审阅；选择后主模型每走 N 步审阅一次。',
-      'advisor.footerDisabled': '顾问模式已关闭；到插件设置里打开「顾问」后才会运行。',
-      'advisor.footerSameAsMain': '已选的顾问和主模型是同一个模型，不会审阅；换一个别的模型。',
+      'advisor.reasoningLabel': '推理等级',
+      'advisor.reasoningTitle': '顾问推理等级',
+      'advisor.reasoningHint': '为 {model} 选择思考强度；默认跟随插件设置。',
+      'advisor.reasoningNeedModel': '先选顾问模型，再设思考强度',
+      'advisor.reasoningDefault': '默认',
+      'advisor.reasoning.off': '不思考',
+      'advisor.reasoning.minimal': '最少',
+      'advisor.reasoning.low': '低',
+      'advisor.reasoning.medium': '中',
+      'advisor.reasoning.high': '高',
+      'advisor.reasoning.xhigh': '很高',
+      'advisor.reasoning.max': '最高',
+      'advisor.reasoningBack': '选择顾问',
       'advisor.routeMissing': '顾问选择路由还没加载：在插件管理页把插件关掉再打开即可重载，不用重启 DSH。',
       'advisor.persistFailed': '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限后重试。',
       'settings.advisor.persistFailed': '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限。',
@@ -664,6 +693,16 @@ window.__ModuleLoader__.load({
       'settings.advisorInterval.title': 'Review interval',
       'settings.advisorInterval.description': 'The main model takes this many steps between reviews. Lower values check more often, but cost more time and tokens.',
       'settings.advisorInterval.unit': 'steps',
+      'settings.advisorReasoning.title': 'Advisor thinking',
+      'settings.advisorReasoning.description': 'How much the advisor thinks before reviewing. Higher means more careful reviews but slower and more tokens; a model that does not support a level is downgraded to one it does (per-session, applied immediately).',
+      'settings.advisorReasoning.default': 'Default (high)',
+      'settings.advisorReasoning.off': 'No thinking',
+      'settings.advisorReasoning.minimal': 'Minimal',
+      'settings.advisorReasoning.low': 'Low',
+      'settings.advisorReasoning.medium': 'Medium',
+      'settings.advisorReasoning.high': 'High',
+      'settings.advisorReasoning.xhigh': 'Extra high',
+      'settings.advisorReasoning.max': 'Max',
       'settings.advisor.note': 'The advisor reads the current conversation snapshot and calls no tools; its advice enters the main model as runtime context and appears under Reviews in Session review.',
       'settings.advisor.saveFirst': 'Saving the pending settings failed; retry before changing the advisor.',
       'settings.advisorModel.title': 'Advisor model',
@@ -885,16 +924,28 @@ window.__ModuleLoader__.load({
       'advisor.chipFailed': 'Unavailable',
       'advisor.chipSameMain': 'The advisor is the same model as the main model, so it will not review; click to change it',
       'advisor.unselected': 'No model',
+      'advisor.modelLabel': 'Model',
+      'advisor.modelListTitle': 'Choose advisor model',
+      'advisor.backToAdvisor': 'Choose advisor',
       'advisor.chipFailedTitle': 'Could not read the advisor catalog; click to retry',
       'advisor.emptySameModel': 'The main model is already DeepSeek, so DeepSeek is not offered as an advisor; pick another model.',
       'advisor.disabled': 'Off',
       'advisor.none': 'No advisor',
       'advisor.loading': 'Reading the model catalog\u2026',
       'advisor.empty': 'No available models',
-      'advisor.footer': 'The advisor reads the conversation and calls no tools; the main model is reviewed every {steps} steps.',
-      'advisor.footerNone': 'No advisor is selected, so nothing is reviewed. After you pick one, the main model is reviewed every N steps.',
-      'advisor.footerDisabled': 'Advisor mode is off; turn on Advisor in the plugin settings to run it.',
-      'advisor.footerSameAsMain': 'The selected advisor is the same model as the main model, so nothing is reviewed; pick another model.',
+      'advisor.reasoningLabel': 'Reasoning level',
+      'advisor.reasoningTitle': 'Advisor reasoning level',
+      'advisor.reasoningHint': 'Pick a thinking level for {model}; default follows the plugin setting.',
+      'advisor.reasoningNeedModel': 'Pick an advisor model first, then set the reasoning level',
+      'advisor.reasoningDefault': 'Default',
+      'advisor.reasoning.off': 'Off',
+      'advisor.reasoning.minimal': 'Minimal',
+      'advisor.reasoning.low': 'Low',
+      'advisor.reasoning.medium': 'Medium',
+      'advisor.reasoning.high': 'High',
+      'advisor.reasoning.xhigh': 'Extra high',
+      'advisor.reasoning.max': 'Max',
+      'advisor.reasoningBack': 'Choose advisor',
       'advisor.routeMissing': 'The advisor route is not loaded yet; toggle the plugin off and on in the plugin manager to reload, no DSH restart needed.',
       'advisor.persistFailed': 'The choice applied but the local preference could not be saved; it will be lost after a restart. Check disk/permissions and retry.',
       'settings.advisor.persistFailed': 'The choice applied but the local preference could not be saved; it will be lost after a restart. Check disk/permissions.',
@@ -4830,7 +4881,9 @@ window.__ModuleLoader__.load({
       }
 
       function statCard(label, stats, key) {
-        var known = stats.usageCalls > 0
+        // 失败调用常带全 0 的 usage chunk；「已知」以 Host 的 usageKnown 为准，
+        // 没有这个字段时退回旧判断（usageCalls > 0），兼容旧 Host。
+        var known = typeof stats.usageKnown === 'boolean' ? stats.usageKnown : stats.usageCalls > 0
         var model = stats.provider !== '' && stats.model !== ''
           ? stats.provider + '/' + stats.model
           : (stats.model !== '' ? stats.model : '—')
@@ -5786,6 +5839,32 @@ window.__ModuleLoader__.load({
         })
       }
 
+      /** 改当前会话（或默认层）的顾问思考强度；不依赖模型选择，立即生效。 */
+      function applyAdvisorReasoning(id) {
+        var reasoning = typeof id === 'string' ? id : ''
+        var target = currentAdvisorSession()
+        // 默认动作会写插件 Config，先保存暂存表单；会话动作只写本地，不需要。
+        var ready = target === '' ? flushPendingEdits() : true
+        Promise.resolve(ready).then(function (ok) {
+          if (!ok) {
+            setAdvisorModelsError(tr(t, 'settings.advisor.saveFirst', '先保存当前设置失败；请重试后再改顾问。'))
+            return
+          }
+          setAdvisorModelsLoading(true)
+          return requestAdvisor({ action: 'set-reasoning', reasoning: reasoning, sessionId: target }).then(function (data) {
+            advisorStatusStore.set(target, data)
+            if (advisorSessionRef.current !== target) return
+            setAdvisorModels(data)
+            setAdvisorModelsError(data && data.persisted === false ? tr(t, 'settings.advisor.persistFailed', '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限。') : null)
+            setAdvisorModelsLoading(false)
+          }).catch(function (error) {
+            if (advisorSessionRef.current !== target) return
+            setAdvisorModelsError(advisorErrorMessage(error))
+            setAdvisorModelsLoading(false)
+          })
+        })
+      }
+
       useEffect(function () {
         // 会话切换时先显示该会话已有的缓存，再拉新目录；不要无条件清空。
         setAdvisorModels(typeof advisorSession === 'string' && advisorSession !== '' ? advisorStatusStore.lastPayload(advisorSession) : null)
@@ -5810,6 +5889,12 @@ window.__ModuleLoader__.load({
       var advisorModeOptions = ADVISOR_MODE_VALUES.map(function (id) {
         return { id: id, label: tr(t, 'settings.advisorMode.' + id, id) }
       })
+      var advisorReasoningOptions = [{
+        id: '',
+        label: tr(t, 'settings.advisorReasoning.default', '默认（high）'),
+      }].concat(ADVISOR_REASONING_VALUES.map(function (id) {
+        return { id: id, label: tr(t, 'settings.advisorReasoning.' + id, id) }
+      }))
       var defaultTabOptions = DEFAULT_TAB_VALUES.map(function (id) {
         return { id: id, label: tr(t, 'settings.defaultTab.' + id, id) }
       })
@@ -6070,6 +6155,22 @@ window.__ModuleLoader__.load({
               disabled: disabled,
               onChange: function (next) { edit('advisorInterval', next) },
               onReset: function () { reset('advisorInterval') },
+            }),
+            h(SelectField, {
+              key: 'advisorReasoning',
+              t: t,
+              title: tr(t, 'settings.advisorReasoning.title', '顾问思考强度'),
+              description: tr(t, 'settings.advisorReasoning.description', ''),
+              options: advisorReasoningOptions,
+              // 没有显式覆盖时显示「默认」；有覆盖时显示实际档位。
+              value: advisorModels !== null && advisorModels.reasoningOverridden === true
+                ? (typeof advisorModels.reasoning === 'string' ? advisorModels.reasoning : '')
+                : '',
+              overridden: advisorModels !== null && advisorModels.reasoningOverridden === true,
+              // 思考强度不依赖模型选择：模型目录没回来、顾问开关关着时也应能先设好。
+              disabled: disabled || advisorModelsLoading || advisorModels === null,
+              onChange: function (next) { applyAdvisorReasoning(next) },
+              onReset: function () { resetAdvisorModel() },
             }),
             h('div', {
               key: 'note',
@@ -6410,6 +6511,7 @@ window.__ModuleLoader__.load({
 
 
     var CHECK = primitives && primitives.IconCheckOutlineRegular
+    var CHEVRON_RIGHT = primitives && primitives.IconChevronRightOutlineRegular
 
     function useAdvisorPickerOpen() {
       if (typeof React.useSyncExternalStore !== 'function') {
@@ -6575,6 +6677,11 @@ window.__ModuleLoader__.load({
       var setError = errorState[1]
       var cardRef = useRef(null)
       var backdropRef = useRef(null)
+      // 弹层是三态两级结构（宿主模型选择器同款）：top 只有「模型」「推理等级」
+      // 两行入口；model/reasoning 是各自的二级列表。top → model/reasoning → top。
+      var viewState = useState('top')
+      var view = viewState[0]
+      var setView = viewState[1]
 
       // 弹层要贴着触发它的顾问芯片：视线就在芯片上；弹层跑到屏幕顶上会被
       // 会话内容压住，第一项也够不着。overlay 槽是输入框卡片顶边一条 0 高度锚点，浮层自己
@@ -6627,7 +6734,7 @@ window.__ModuleLoader__.load({
           node.style.transform = ''
 
           if (anchor && chip && height > 0 && width > 0 && chip.top > 0) {
-            var cardWidth = Math.min(340, Math.max(240, width - 24))
+            var cardWidth = Math.min(260, Math.max(200, width - 24))
             // 右边缘对齐芯片，但不越出输入框卡片和窗口。
             var rightEdge = Math.min(chip.right, anchor.right - 8)
             rightEdge = Math.max(rightEdge, anchor.left + 8 + cardWidth)
@@ -6689,10 +6796,16 @@ window.__ModuleLoader__.load({
       }, [open, sessionId])
 
       useEffect(function () {
-        if (!open) return undefined
+        if (!open) {
+          // 关掉时复位视图：下次打开从 top（两行入口）开始，不会停在二级页。
+          setView('top')
+          return undefined
+        }
         function onKey(event) {
           if (event.key !== 'Escape') return
           event.stopPropagation()
+          // 二级页先按 Esc 回 top，再按一次才关弹层（宿主菜单同款习惯）。
+          if (view !== 'top') { setView('top'); return }
           advisorPickerStore.set(false)
         }
         function onPointerDown(event) {
@@ -6708,7 +6821,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey, true)
           document.removeEventListener('pointerdown', onPointerDown, true)
         }
-      }, [open])
+      }, [open, view])
 
       if (!open) return null
 
@@ -6725,7 +6838,29 @@ window.__ModuleLoader__.load({
             setError(tr(t, 'advisor.persistFailed', '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限后重试。'))
             return
           }
-          advisorPickerStore.set(false)
+          // 选完模型回到 top 两行入口：模型行立刻显示新选的模型名。
+          setView('top')
+        }).catch(function (failure) {
+          setSaving(false)
+          setError(advisorErrorText(failure, t))
+        })
+      }
+
+      // 思考强度：和模型选择同一套「即时生效、不关弹层」的写法，选完回到
+      // top——两行入口都刷新，能顺带确认模型和档位各自的状态。
+      function chooseReasoning(reasoning) {
+        if (saving) return
+        setSaving(true)
+        setError(null)
+        requestAdvisor({ action: 'set-reasoning', reasoning: reasoning, sessionId: sessionId }).then(function (data) {
+          advisorStatusStore.set(sessionId, data)
+          setPayload(data)
+          setSaving(false)
+          if (data && data.persisted === false) {
+            setError(tr(t, 'advisor.persistFailed', '选择生效了，但本地偏好写入失败；重启后会丢失。请检查磁盘/权限后重试。'))
+            return
+          }
+          setView('top')
         }).catch(function (failure) {
           setSaving(false)
           setError(advisorErrorText(failure, t))
@@ -6778,17 +6913,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      var interval = payload && Number.isFinite(Number(payload.interval)) ? Number(payload.interval) : 10
-      var footer = selectedModel === ''
-        ? tr(t, 'advisor.footerNone', '未选择顾问模型时不会审阅；选择后主模型每走 N 步审阅一次。')
-        : trf(t, 'advisor.footer', { steps: interval }, '顾问只读当前对话、不调用工具；主模型每走 ' + interval + ' 步审阅一次。')
-      if (payload && payload.selected && payload.selected.sameAsMain === true) {
-        footer = tr(t, 'advisor.footerSameAsMain', '已选的顾问和主模型是同一个模型，不会审阅；换一个别的模型。')
-      }
-      if (payload && payload.enabled === false) {
-        footer = tr(t, 'advisor.footerDisabled', '顾问模式已关闭；到插件设置里打开「顾问」后才会运行。')
-      }
-
       var modelCount = options.length - 1
       var listChildren = []
       if (loading && payload === null) {
@@ -6804,6 +6928,116 @@ window.__ModuleLoader__.load({
       for (var optionIndex = 0; optionIndex < options.length; optionIndex += 1) listChildren.push(options[optionIndex])
       var body = h('div', { key: 'list', className: 'wdxa-list' }, listChildren)
 
+      // —— 推理等级视图 ——
+      // 选项来自模型实际支持的档位（payload.reasoningSupported.efforts，host 用
+      // resolveModelInfo 查的）；查不到时回落全部档位，host 的 review() 会兜底降级。
+      var reasoningValue = payload && typeof payload.reasoning === 'string' ? payload.reasoning : ''
+      var reasoningOverridden = payload && payload.reasoningOverridden === true
+      var supported = payload && payload.reasoningSupported
+        && Array.isArray(payload.reasoningSupported.efforts) && payload.reasoningSupported.efforts.length > 0
+        ? payload.reasoningSupported.efforts.filter(function (id) {
+            return typeof id === 'string' && ADVISOR_REASONING_VALUES.indexOf(id) !== -1
+          })
+        : null
+      var reasoningLevels = supported !== null ? supported : ADVISOR_REASONING_VALUES
+      var currentReasoningLabel = reasoningOverridden
+        ? tr(t, 'advisor.reasoning.' + reasoningValue, reasoningValue)
+        : tr(t, 'advisor.reasoningDefault', '默认')
+
+      // 「默认」项：清掉本会话覆盖，回落到插件 Config/默认值。
+      function defaultReasoningOption() {
+        return h('button', {
+          key: 'reasoning/default',
+          type: 'button',
+          className: 'wdxa-option',
+          disabled: saving,
+          onClick: function () { chooseReasoning('') },
+        }, [
+          h('span', { key: 'check', className: 'wdxa-check' }, !reasoningOverridden ? (CHECK ? h(CHECK) : '✓') : null),
+          h('span', { key: 'name', className: 'wdxa-optionName' }, tr(t, 'advisor.reasoningDefault', '默认')),
+          h('span', { key: 'provider', className: 'wdxa-optionProvider' },
+            tr(t, 'settings.advisorReasoning.default', '跟随插件设置')),
+        ])
+      }
+
+      // 二级视图：推理等级选项列表（「默认」+ 模型支持的档位）。
+      // 头部有「‹ 选择顾问」返回行；点外面/再点芯片/Esc 也回一级。
+      var reasoningChildren = [defaultReasoningOption()]
+      for (var levelIndex = 0; levelIndex < reasoningLevels.length; levelIndex += 1) {
+        var level = reasoningLevels[levelIndex]
+        var levelActive = reasoningOverridden && reasoningValue === level
+        reasoningChildren.push(h('button', {
+          key: 'reasoning/level/' + level,
+          type: 'button',
+          className: 'wdxa-option',
+          disabled: saving,
+          onClick: (function (value) {
+            return function () { chooseReasoning(value) }
+          })(level),
+        }, [
+          h('span', { key: 'check', className: 'wdxa-check' }, levelActive ? (CHECK ? h(CHECK) : '✓') : null),
+          h('span', { key: 'name', className: 'wdxa-optionName' }, tr(t, 'advisor.reasoning.' + level, level)),
+        ]))
+      }
+      var reasoningBody = h('div', { key: 'reasoningList', className: 'wdxa-list' }, reasoningChildren)
+
+      // —— top 视图：宿主模型选择器同款两行入口 ——
+      // 「模型」行显示当前顾问模型名（没选则「未选顾问」），点进 model 二级列表。
+      var modelRowLabel = selected
+        ? (selected.name || selected.model)
+        : tr(t, 'advisor.unselected', '未选顾问')
+      var modelRow = h('button', {
+        key: 'modelRow',
+        type: 'button',
+        className: 'wdxa-entryRow',
+        disabled: saving || loading,
+        onClick: function () { setView('model') },
+      }, [
+        h('span', { key: 'label', className: 'wdxa-entryLabel' }, tr(t, 'advisor.modelLabel', '模型')),
+        h('span', { key: 'value', className: 'wdxa-entryValue' }, modelRowLabel),
+        h('span', { key: 'chevron', className: 'wdxa-entryChevron' }, CHEVRON_RIGHT ? h(CHEVRON_RIGHT) : '›'),
+      ])
+      // 「推理等级」行显示当前档位（未覆盖时「默认」），点进 reasoning 二级列表。
+      // 没选顾问模型时置灰并提示先选模型。
+      var reasoningRow = h('button', {
+        key: 'reasoningRow',
+        type: 'button',
+        className: 'wdxa-entryRow',
+        disabled: saving || loading || selectedModel === '',
+        title: selectedModel === '' ? tr(t, 'advisor.reasoningNeedModel', '先选顾问模型，再设思考强度') : '',
+        onClick: function () { setView('reasoning') },
+      }, [
+        h('span', { key: 'label', className: 'wdxa-entryLabel' }, tr(t, 'advisor.reasoningLabel', '推理等级')),
+        h('span', { key: 'value', className: 'wdxa-entryValue' }, selectedModel === '' ? '—' : currentReasoningLabel),
+        h('span', { key: 'chevron', className: 'wdxa-entryChevron' }, CHEVRON_RIGHT ? h(CHEVRON_RIGHT) : '›'),
+      ])
+      var topBody = h('div', { key: 'topList', className: 'wdxa-list' }, [modelRow, reasoningRow])
+
+      var isTop = view === 'top'
+      var listBody = view === 'model' ? body : (view === 'reasoning' ? reasoningBody : topBody)
+      var backRow = !isTop
+        ? h('button', {
+            key: 'backRow',
+            type: 'button',
+            className: 'wdxa-backRow',
+            disabled: saving,
+            onClick: function () { setView('top') },
+          }, [
+            h('span', { key: 'arrow', className: 'wdxa-entryChevron' }, '‹'),
+            view === 'model' ? tr(t, 'advisor.backToAdvisor', '选择顾问') : tr(t, 'advisor.reasoningBack', '选择顾问'),
+          ])
+        : null
+      var headerTitle = isTop
+        ? tr(t, 'advisor.title', '选择顾问')
+        : (view === 'model' ? tr(t, 'advisor.modelListTitle', '选择顾问模型') : tr(t, 'advisor.reasoningTitle', '顾问推理等级'))
+      var headerHint = isTop
+        ? tr(t, 'advisor.hint', '建议选更强的模型')
+        : (view === 'model'
+          ? tr(t, 'advisor.hint', '建议选更强的模型')
+          : (selectedModel === ''
+            ? tr(t, 'advisor.reasoningNeedModel', '先选顾问模型，再设思考强度')
+            : trf(t, 'advisor.reasoningHint', { model: selectedModel }, '为 {model} 选择思考强度；默认跟随插件设置。')))
+
       return h(React.Fragment, null,
         h(PluginStyles, { key: 'style', scope: 'advisor' }),
         h('div', {
@@ -6815,15 +7049,15 @@ window.__ModuleLoader__.load({
           ref: cardRef,
           className: 'wdxa-card',
           role: 'dialog',
-        'aria-label': tr(t, 'advisor.title', '选择顾问'),
+        'aria-label': headerTitle,
       }, [
         h('div', { key: 'head', className: 'wdxa-head' }, [
-          h('span', { key: 'title', className: 'wdxa-title' }, tr(t, 'advisor.title', '选择顾问')),
-          h('span', { key: 'hint', className: 'wdxa-hint' }, tr(t, 'advisor.hint', '建议选更强的模型')),
+          h('span', { key: 'title', className: 'wdxa-title' }, headerTitle),
+          h('span', { key: 'hint', className: 'wdxa-hint' }, headerHint),
         ]),
         error !== null ? h('div', { key: 'error', className: 'wdxa-error' }, error) : null,
-        body,
-        h('div', { key: 'foot', className: 'wdxa-foot' }, footer),
+        backRow,
+        listBody,
       ])))
     }
 
