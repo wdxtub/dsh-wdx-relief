@@ -27,7 +27,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   ADVISOR_MODES,
+  ADVISOR_TOOL_DESCRIPTION,
   DEFAULT_ADVISOR_INTERVAL,
+  MAX_ADVICE_CHARS,
+  MAX_OUTPUT_TOKENS,
+  DEFAULT_ADVISOR_MODE,
+  REVIEW_TIMEOUT_MS,
   ADVISOR_GUARD_STEPS,
   ADVISOR_GUARD_REPEAT,
   ADVISOR_REASONING_LEVELS,
@@ -39,9 +44,12 @@ import {
   completedSteps,
   buildAdvisorContextMessage,
   createAdvisorReviewer,
-  isReviewDue,
+  advisorOutcomeOf,
+  advisorOutcomeText,
+  estimateTextTokens,
+  isProactiveAdvisorMode,
+  stepsSinceBoundary,
   looksChinese,
-  stepsSinceReview,
 } from './src/advisor.js'
 import { createAdvisorPrefs } from './src/advisorPrefs.js'
 import { createBtwService } from './src/btw.js'
@@ -96,11 +104,11 @@ export const Config = Schema.object({
   advisor: Schema.boolean()
     .default(false)
     .volatile()
-    .description('顾问模式（Beta）的默认开关：主模型干活，更强的顾问模型每走 N 步只读审阅一次并给建议；每条会话可以单独开关'),
+    .description('顾问模式（Beta）的默认开关：主模型干活，更强的顾问模型按所选介入方式只读审阅并给建议；每条会话可以单独开关'),
   advisorMode: Schema.union(ADVISOR_MODES)
-    .default('periodic')
+    .default(DEFAULT_ADVISOR_MODE)
     .volatile()
-    .description('顾问介入方式：定期审阅（periodic）'),
+    .description('顾问介入方式：tool = 主模型需要时自己调 advisor 工具；proactive = 每 N 步由运行时审阅（periodic 是旧名字）'),
   advisorInterval: Schema.number()
     .default(DEFAULT_ADVISOR_INTERVAL)
     .volatile()
@@ -413,7 +421,7 @@ export function apply(ctx, config) {
       enabled: overrideEnabled
         ? override.enabled
         : (defaultEnabled ? defaults.enabled : readVolatile(config, 'advisor') === true),
-      mode: ADVISOR_MODES.includes(mode) ? mode : 'periodic',
+      mode: ADVISOR_MODES.includes(mode) ? mode : DEFAULT_ADVISOR_MODE,
       interval: clampAdvisorInterval(readVolatile(config, 'advisorInterval')),
       provider,
       model,
@@ -498,7 +506,224 @@ export function apply(ctx, config) {
 
   const advisorReviewer = createAdvisorReviewer({
     llm: () => ctx.get('llm'),
+    // 顾问看到主模型看到的图片：adapter 通过附件服务取二进制，这里只确认服务在。
+    attachments: () => ctx.get('attachments'),
     log,
+  })
+
+  /**
+   * 建议装不装得进主模型的输入窗口（对齐 MiniMax 的 admitted probe）。
+   * 用估算 token 留出最坏情况下的建议长度；装不进就不调顾问，
+   * 免得花钱换来一条塞不进去的建议。窗口未知时按装得进处理。
+   */
+  /** 已接受完成的 Goal：MiniMax 对这种轮次不再做交付前审阅，也不再定期审。 */
+  const goalCompletedOf = (agent) => {
+    try {
+      const goals = ctx.get('goals')
+      if (!goals || typeof goals.get !== 'function') return false
+      const goal = goals.get(agent)
+      return Boolean(goal && goal.phase === 'complete')
+    } catch {
+      return false
+    }
+  }
+
+  const advisorUsageDetail = (usage) => {
+    if (!usage || typeof usage !== 'object') return ''
+    const input = Number.isFinite(usage.inputTokens) ? usage.inputTokens : 0
+    const output = Number.isFinite(usage.outputTokens) ? usage.outputTokens : 0
+    return `tokens ${input} in / ${output} out`
+  }
+
+  const advisorAdviceFits = async (session, main) => {
+    try {
+      if (!main || typeof main.provider !== 'string' || typeof main.model !== 'string') return true
+      const service = ctx.get('llm')
+      if (!service || typeof service.resolveModelInfo !== 'function') return true
+      const info = await service.resolveModelInfo(main.provider, main.model)
+      const contextWindow = Number(info && info.contextWindow)
+      if (!Number.isFinite(contextWindow) || contextWindow <= 0) return true
+      const maxOutput = Number(info && info.maxTokens)
+      const outputReserve = Number.isFinite(maxOutput) && maxOutput > 0
+        ? Math.min(maxOutput, MAX_OUTPUT_TOKENS)
+        : MAX_OUTPUT_TOKENS
+      const used = estimateTextTokens(JSON.stringify(session.deriveMessages ? session.deriveMessages() : []))
+      // 建议最坏情况按 1 token/字符；中文建议不会超过这个量级。
+      return used + MAX_ADVICE_CHARS <= contextWindow - outputReserve - 1024
+    } catch {
+      return true
+    }
+  }
+
+  /** 工具模式下，这个 agent 现在是不是该看到 `advisor` 工具（对齐 MiniMax 的 per-Turn 绑定）。 */
+  const advisorToolActive = (agent) => {
+    try {
+      if (!agent || typeof agent.id !== 'string') return false
+      const session = agent.session
+      if (session && session.header && session.header.origin === 'subagent') return false
+      const settings = advisorSettings(agent.id)
+      if (!settings.enabled || settings.mode !== 'tool') return false
+      if (goalCompletedOf(agent)) return false
+      if (settings.provider === '' || settings.model === '') return false
+      const main = agent.model && typeof agent.model.current === 'function' ? agent.model.current() : null
+      if (!main || typeof main.provider !== 'string' || typeof main.model !== 'string') return false
+      return !advisorMatchesMain(
+        { provider: settings.provider, model: settings.model, name: advisorModelName(settings.provider, settings.model) },
+        { provider: main.provider, model: main.model, name: advisorModelName(main.provider, main.model) },
+      )
+    } catch {
+      return false
+    }
+  }
+
+  const advisorToolDefinition = {
+    name: 'advisor',
+    description: ADVISOR_TOOL_DESCRIPTION,
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string' },
+          outcome: { type: 'string' },
+          provider: { type: 'string' },
+          model: { type: 'string' },
+          durationMs: { type: 'number' },
+          omittedMessages: { type: 'number' },
+          usage: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              inputTokens: { type: 'number' },
+              outputTokens: { type: 'number' },
+              cacheReadTokens: { type: 'number' },
+            },
+          },
+        },
+        required: ['text', 'outcome', 'durationMs'],
+      },
+      render: (_args, value) => [{ type: 'text', text: value.text }],
+      presentationMeta: (_args, value) => ({
+        outcome: value.outcome,
+        provider: value.provider,
+        model: value.model,
+        durationMs: value.durationMs,
+        ...(Number.isFinite(value.omittedMessages) ? { omittedMessages: value.omittedMessages } : {}),
+        ...(value.usage ? { usage: value.usage } : {}),
+      }),
+    },
+    timeoutMs: REVIEW_TIMEOUT_MS + 5000,
+    // 顾问读的是整段对话，必须顺序执行；并发调用会让两段建议互相覆盖。
+    isConcurrencySafe: () => false,
+    async execute(_args, exec) {
+      const agent = exec && exec.agent
+      if (!agent || typeof agent.id !== 'string') throw new Error('The advisor tool needs an active session.')
+      const settings = advisorSettings(agent.id)
+      if (!settings.enabled || settings.mode !== 'tool' || settings.provider === '' || settings.model === '') {
+        throw new Error('The advisor is not available in this session.')
+      }
+      const session = agent.session
+      if (!session || typeof session.deriveMessages !== 'function') throw new Error('The advisor tool needs a session history.')
+      let settled
+      try {
+        settled = await advisorReviewer.review({
+          session,
+          provider: settings.provider,
+          model: settings.model,
+          turn: 0,
+          step: 0,
+          steps: 0,
+          kind: 'tool',
+          signal: exec.signal,
+          reasoningEffort: settings.reasoning,
+          mainProvider: agent.model && typeof agent.model.current === 'function' ? agent.model.current().provider : undefined,
+          mainModel: agent.model && typeof agent.model.current === 'function' ? agent.model.current().model : undefined,
+        })
+      } catch (error) {
+        const outcome = advisorOutcomeOf(error)
+        const message = advisorOutcomeText(outcome)
+        // 用户 steering 打断不是工具失败：MiniMax 的 steered 结果也是非错误，
+        // 让主模型读到「先处理新消息」而不是一条红色错误。
+        if (outcome === 'steered') {
+          recordTrace({
+            kind: 'advisor',
+            event: 'skip',
+            outcome,
+            sessionId: agent.id,
+            text: '顾问工具调用被打断：用户发来新消息',
+            detail: message,
+            model: advisorModelLabel(settings.provider, settings.model),
+          })
+          return {
+            text: message,
+            outcome,
+            provider: settings.provider,
+            model: settings.model,
+            durationMs: 0,
+            omittedMessages: 0,
+          }
+        }
+        recordTrace({
+          kind: 'advisor',
+          event: 'error',
+          outcome,
+          sessionId: agent.id,
+          text: `顾问工具调用失败（${outcome}）`,
+          detail: [error && typeof error.code === 'string' ? error.code : '', message].filter((part) => part !== '').join(' · '),
+          model: advisorModelLabel(settings.provider, settings.model),
+        })
+        throw new Error(message)
+      }
+      if (settled.advice === '') throw new Error('The advisor returned no advice. Continue with your own judgement.')
+      recordTrace({
+        kind: 'advisor',
+        event: 'done',
+        sessionId: agent.id,
+        text: settled.advice,
+        detail: [
+          '主模型调用顾问工具',
+          `建议 ${settled.advice.length} 字`,
+          settled.reasoning && settled.reasoning.downgraded
+            ? `思考强度 ${settled.reasoning.requested} 不被模型支持，已降到 ${settled.reasoning.effective}`
+            : `思考强度 ${settled.reasoning ? settled.reasoning.effective : settings.reasoning}`,
+          advisorUsageDetail(settled.usage),
+          settled.omittedMessages > 0 ? `省略 ${settled.omittedMessages} 条旧消息` : '',
+        ].filter((part) => part !== '').join(' · '),
+        model: advisorModelLabel(settings.provider, settings.model),
+        durationMs: settled.durationMs,
+      })
+      const usage = settled.usage && typeof settled.usage === 'object'
+        ? {
+            ...(Number.isFinite(settled.usage.inputTokens) ? { inputTokens: settled.usage.inputTokens } : {}),
+            ...(Number.isFinite(settled.usage.outputTokens) ? { outputTokens: settled.usage.outputTokens } : {}),
+            ...(Number.isFinite(settled.usage.cacheReadTokens) ? { cacheReadTokens: settled.usage.cacheReadTokens } : {}),
+          }
+        : null
+      return {
+        text: settled.advice,
+        outcome: 'advice',
+        provider: settings.provider,
+        model: settings.model,
+        durationMs: settled.durationMs,
+        omittedMessages: Number.isFinite(settled.omittedMessages) ? settled.omittedMessages : 0,
+        ...(usage !== null && Object.keys(usage).length > 0 ? { usage } : {}),
+      }
+    },
+  }
+
+  // 工具模式：把 `advisor` 工具挂到当前 Turn；`when` 随会话开关/模型/主模型动态生效。
+  ctx.inject(['tools'], (scope) => {
+    try {
+      if (!scope || !scope.tools || typeof scope.tools.register !== 'function') return
+      const dispose = scope.tools.register(advisorToolDefinition, {
+        when: (activation) => advisorToolActive(activation && activation.agent),
+      })
+      // 插件重载/卸载时把注册摘掉，避免同一工具名残留两份。
+      if (typeof dispose === 'function' && typeof ctx.effect === 'function') ctx.effect(() => dispose)
+    } catch (error) {
+      log('advisor tool registration failed', error)
+    }
   })
 
   /**
@@ -1144,8 +1369,11 @@ export function apply(ctx, config) {
       if (knownState && Array.isArray(payload.messages) && payload.messages.length > 0) {
         knownState.concerns = new Map()
         knownState.guard = null
+        // 用户新输入是新的审阅边界（对齐 MiniMax stepsSinceReview）：
+        // 下一次审阅从这条输入之后算间隔，而不是继承输入之前的步数。
+        knownState.lastStep = Number.isInteger(preStep) ? completedSteps(preStep) : knownState.lastStep
       }
-      if (!settings.enabled || settings.mode !== 'periodic') {
+      if (!settings.enabled || !isProactiveAdvisorMode(settings.mode)) {
         if (knownState) knownState.guard = null
         return decision
       }
@@ -1168,8 +1396,30 @@ export function apply(ctx, config) {
         ? agent.id
         : (typeof session?.id === 'string' ? session.id : '')
       // 这一步有新的用户输入时，先把输入交出去；审阅推迟到下一步，
-      // 免得建议插在用户刚说的话前面。
-      if (Array.isArray(payload.messages) && payload.messages.length > 0) return decision
+      // 免得建议插在用户刚说的话前面。新 turn 的第一条 pre-step 可能没有
+      // 旧状态：先建一个把边界定在这条输入上的状态，下一步才不会从 0 数。
+      if (Array.isArray(payload.messages) && payload.messages.length > 0) {
+        const inputTurn = Number.isInteger(payload.turn) && payload.turn >= 1 ? payload.turn : 0
+        if (advisorSessionId !== '' && inputTurn > 0 && Number.isInteger(preStep)) {
+          let inputState = advisorStates.get(advisorSessionId)
+          if (inputState === undefined || inputState.turn !== inputTurn) {
+            inputState = {
+              turn: inputTurn,
+              lastStep: completedSteps(preStep),
+              currentStep: completedSteps(preStep),
+              reviewing: false,
+              concerns: new Map(),
+              guard: null,
+              executed: new Set(),
+            }
+            advisorStates.set(advisorSessionId, inputState)
+          } else {
+            inputState.lastStep = completedSteps(preStep)
+            inputState.currentStep = completedSteps(preStep)
+          }
+        }
+        return decision
+      }
       if (payload.signal && payload.signal.aborted) return decision
       if (!session || typeof session.append !== 'function') return decision
       if (sessionId === '') return decision
@@ -1209,7 +1459,11 @@ export function apply(ctx, config) {
         // 新 turn：关注点计数和守卫全部清零，用户的新输入就是新的开始。
         state = {
           turn,
-          lastStep: 0,
+          // 新 turn 的第一条 pre-step 如果已经带着用户输入，边界就是这条输入：
+          // 不能从 0 开始数，否则会立刻审一次（MiniMax 从最近用户输入之后算）。
+          lastStep: Array.isArray(payload.messages) && payload.messages.length > 0
+            ? completedSteps(step)
+            : 0,
           currentStep: 0,
           reviewing: false,
           concerns: new Map(),
@@ -1232,14 +1486,56 @@ export function apply(ctx, config) {
       // 守卫一直拦到下一个审阅点（interval=1 时又只拦一步）。
       state.currentStep = completedSteps(step)
       if (state.reviewing) return decision
+      // 已完成的 Goal 不再定期审阅（对齐 MiniMax 的 goalCompleted 跳过）。
+      if (goalCompletedOf(agent)) return decision
+      // 从对话历史数「上次审阅 / 最近用户输入 / 压缩点」之后的步数，
+      // 对齐 MiniMax 的 stepsSinceReview：用户 steering、重启、压缩都不会丢计数。
+      // 压缩点把之前的步数吞掉了，这一轮立刻审一次。
+      const boundary = stepsSinceBoundary(session.deriveMessages())
+      if (!boundary.compacted) state.compactionHandled = false
+      if (boundary.compacted) state.lastStep = completedSteps(step)
+      const gap = Math.max(0, completedSteps(step) - state.lastStep)
+      // 历史边界（压缩/用户输入）优先；没有历史可数时退回绝对步数，
+      // 这样重启、重放或测试里的空历史也能按间隔走。压缩只强制一次，
+      // 被准入跳过后不能每一步都重试。
+      const due = (boundary.compacted && state.compactionHandled !== true)
+        || boundary.steps >= settings.interval
+        || gap >= settings.interval
       // 没到期就直接放行，不写日志：这一步没有新信息（要等到第几步，
       // 上一次审阅时已经知道），每个间隔记一条只会把日志刷满。
-      if (!isReviewDue(step, state.lastStep, settings.interval)) return decision
+      if (!due) return decision
 
-      const steps = stepsSinceReview(step, state.lastStep)
+      // 建议装不进主模型输入窗口时先不调顾问（对齐 MiniMax 的 admitted probe）。
+      if (!(await advisorAdviceFits(session, mainSelectionRaw))) {
+        state.lastStep = completedSteps(step)
+        if (boundary.compacted) state.compactionHandled = true
+        recordTrace({
+          kind: 'advisor',
+          event: 'skip',
+          sessionId,
+          turn,
+          step,
+          text: '顾问审阅跳过：建议装不进当前上下文',
+          detail: '主模型输入窗口已接近上限；继续主模型自己的工作',
+          model: advisorModelLabel(settings.provider, settings.model),
+        })
+        return decision
+      }
+
+      const steps = Math.max(1, boundary.steps, gap)
       state.reviewing = true
       // 先记账再调用：失败、超时或取消都不在每一步重试，等下一个间隔。
       state.lastStep = completedSteps(step)
+      recordTrace({
+        kind: 'advisor',
+        event: 'start',
+        sessionId,
+        turn,
+        step,
+        text: '顾问审阅开始',
+        detail: `距上次审阅 ${steps} 步`,
+        model: advisorModelLabel(settings.provider, settings.model),
+      })
       try {
         const result = await advisorReviewer.review({
           session,
@@ -1250,6 +1546,8 @@ export function apply(ctx, config) {
           steps,
           signal: payload.signal,
           reasoningEffort: settings.reasoning,
+          mainProvider: mainSelectionRaw && mainSelectionRaw.provider,
+          mainModel: mainSelectionRaw && mainSelectionRaw.model,
         })
         if (result.advice !== '') {
           const fingerprint = adviceFingerprint(result.advice)
@@ -1302,7 +1600,8 @@ export function apply(ctx, config) {
               result.reasoning && result.reasoning.downgraded
                 ? `思考强度 ${result.reasoning.requested} 不被模型支持，已降到 ${result.reasoning.effective}`
                 : `思考强度 ${result.reasoning ? result.reasoning.effective : settings.reasoning}`,
-            ].join(' · '),
+              advisorUsageDetail(result.usage),
+            ].filter((part) => part !== '').join(' · '),
             model: advisorModelLabel(settings.provider, settings.model),
             durationMs: result.durationMs,
           })
@@ -1322,18 +1621,32 @@ export function apply(ctx, config) {
           })
         }
       } catch (error) {
-        if (!(payload.signal && payload.signal.aborted)) {
+        const outcome = advisorOutcomeOf(error)
+        if (outcome === 'steered') {
+          recordTrace({
+            kind: 'advisor',
+            event: 'skip',
+            outcome,
+            sessionId,
+            turn,
+            step,
+            text: '顾问审阅被打断：用户发来新消息',
+            detail: advisorOutcomeText(outcome),
+            model: advisorModelLabel(settings.provider, settings.model),
+          })
+        } else if (!(payload.signal && payload.signal.aborted)) {
           log('advisor review failed', error)
           recordTrace({
             kind: 'advisor',
             event: 'error',
+            outcome,
             sessionId,
             turn,
             step,
-            text: '顾问审阅失败（等下一个间隔再试）',
+            text: `顾问审阅失败（${outcome}，等下一个间隔再试）`,
             detail: [
               error && typeof error.code === 'string' ? error.code : '',
-              error && error.message ? String(error.message).slice(0, 240) : String(error),
+              advisorOutcomeText(outcome),
             ].filter((part) => part !== '').join(' · '),
             model: advisorModelLabel(settings.provider, settings.model),
           })
@@ -1346,6 +1659,234 @@ export function apply(ctx, config) {
     }
     return decision
   }), 'wdx-relief: advisor periodic review')
+
+  /** 最后一条助手消息是不是这一轮的最终回复（没有工具调用就是）。 */
+  const finalReplyOf = (messages) => {
+    const list = Array.isArray(messages) ? messages : []
+    let index = -1
+    for (let at = list.length - 1; at >= 0; at -= 1) {
+      if (list[at] && list[at].role === 'assistant') { index = at; break }
+    }
+    if (index < 0) return null
+    const assistant = list[index]
+    const calls = Array.isArray(assistant.content)
+      && assistant.content.some((block) => block && block.type === 'tool-call')
+    if (calls) return null
+    let previousUser = null
+    for (let at = index - 1; at >= 0; at -= 1) {
+      if (list[at] && list[at].role === 'user') { previousUser = list[at]; break }
+    }
+    return { assistant, previousUser }
+  }
+
+  /** 这条最终回复是不是就在回答一次「交付前审阅」——是的话不再审，免得循环。 */
+  const answersFinalAdvisorReview = (message) => {
+    const source = message && typeof message.source === 'object' ? message.source : null
+    if (!source || source.kind !== 'runtime-context') return false
+    return source.summary === '顾问交付前审阅' || source.summary === 'Advisor final review'
+  }
+
+  /**
+   * 交付前审阅：对齐 MiniMax 的 final review。轮次本可以结束（模型不再调工具、
+   * 也没有新的用户输入）时，如果这一轮还有顾问没看过的步数/最终回复，就让顾问
+   * 再看一次；有建议就 `agent.steer()` 一条运行时消息，轮次继续，主模型重写
+   * 最终回复。直接回答这条建议的回复不再触发（和 MiniMax 的 no-step-between 一致）。
+   */
+  ctx.effect(() => ctx.on('agent/turn-stopping', async function advisorFinalReview(payload) {
+    try {
+      const agent = payload && payload.agent
+      const session = agent && agent.session
+      const sessionId = typeof agent?.id === 'string'
+        ? agent.id
+        : (typeof session?.id === 'string' ? session.id : '')
+      if (sessionId === '' || !session || typeof session.deriveMessages !== 'function') return
+      if (payload.signal && payload.signal.aborted) return
+      const header = session.header
+      if (header && header.origin === 'subagent') return
+      const settings = advisorSettings(sessionId)
+      if (!settings.enabled || !isProactiveAdvisorMode(settings.mode)) return
+      if (settings.provider === '' || settings.model === '') return
+      const turn = Number.isInteger(payload.turn) && payload.turn >= 1 ? payload.turn : 0
+      if (turn === 0) return
+      const reply = finalReplyOf(session.deriveMessages())
+      if (reply === null) return
+      if (answersFinalAdvisorReview(reply.previousUser)) return
+      const main = agent.model && typeof agent.model.current === 'function' ? agent.model.current() : null
+      if (main && advisorMatchesMain(
+        { provider: settings.provider, model: settings.model, name: advisorModelName(settings.provider, settings.model) },
+        { provider: main.provider, model: main.model, name: advisorModelName(main.provider, main.model) },
+      )) return
+
+      let state = advisorStates.get(sessionId)
+      if (state === undefined || state.turn !== turn) {
+        state = {
+          turn,
+          lastStep: 0,
+          currentStep: 0,
+          reviewing: false,
+          finalReviewing: false,
+          concerns: new Map(),
+          guard: null,
+          executed: new Set(),
+        }
+        advisorStates.set(sessionId, state)
+      }
+      if (state.finalReviewing) return
+      // 已接受完成的 Goal 不再做交付前审阅（对齐 MiniMax 的 finalReviewSteps）。
+      if (goalCompletedOf(agent)) return
+      // 和 MiniMax 的 finalReviewSteps 一样：从最终回复之前的历史数，
+      // 至少一步实际工作、或刚发生过压缩，才值得再审一次；一问一答不审，
+      // 直接回答交付前建议也不审（那一步的边界就是建议本身）。
+      const history = session.deriveMessages()
+      // 不能用对象引用找最终回复：deriveMessages() 可能返回投影后的新对象。
+      // 最后一个 assistant 消息就是这次 turn-stopping 的最终回复。
+      let replyIndex = -1
+      for (let index = history.length - 1; index >= 0; index -= 1) {
+        if (history[index] && history[index].role === 'assistant') { replyIndex = index; break }
+      }
+      const beforeReply = replyIndex >= 0 ? history.slice(0, replyIndex) : history
+      const boundary = stepsSinceBoundary(beforeReply)
+      if (boundary.steps < 1 && boundary.compacted !== true) return
+      const completed = Number.isInteger(state.currentStep) ? state.currentStep + 1 : Math.max(1, boundary.steps)
+      const steps = Math.max(1, boundary.steps)
+      if (!(await advisorAdviceFits(session, main))) {
+        recordTrace({
+          kind: 'advisor',
+          event: 'skip',
+          final: true,
+          sessionId,
+          turn,
+          step: completed,
+          text: '交付前审阅跳过：建议装不进当前上下文',
+          detail: '主模型输入窗口已接近上限；轮次照常结束',
+          model: advisorModelLabel(settings.provider, settings.model),
+        })
+        return
+      }
+      state.finalReviewing = true
+      recordTrace({
+        kind: 'advisor',
+        event: 'start',
+        final: true,
+        sessionId,
+        turn,
+        step: completed,
+        text: '交付前审阅开始',
+        detail: `距上次审阅 ${steps} 步`,
+        model: advisorModelLabel(settings.provider, settings.model),
+      })
+      try {
+        const result = await advisorReviewer.review({
+          session,
+          provider: settings.provider,
+          model: settings.model,
+          turn,
+          step: completed,
+          steps,
+          kind: 'final',
+          signal: payload.signal,
+          reasoningEffort: settings.reasoning,
+          mainProvider: main && main.provider,
+          mainModel: main && main.model,
+        })
+        if (result.advice !== '') {
+          const message = buildAdvisorContextMessage(result.advice, {
+            zh: looksChinese(result.advice),
+            final: true,
+          })
+          if (typeof agent.steer === 'function') agent.steer(message)
+          else session.append('user/message', message, { surfaceOp: 'append' })
+          recapHistory.append({
+            sessionId,
+            seq: session.seq,
+            kind: 'advisor',
+            final: true,
+            turn,
+            step: completed,
+            steps,
+            provider: settings.provider,
+            model: settings.model,
+            modelName: advisorModelLabel(settings.provider, settings.model),
+            summary: result.advice,
+            at: Date.now(),
+            durationMs: result.durationMs,
+          })
+          recordTrace({
+            kind: 'advisor',
+            event: 'done',
+            sessionId,
+            turn,
+            step: completed,
+            final: true,
+            text: result.advice,
+            detail: [
+              '交付前审阅',
+              `距上次审阅 ${steps} 步`,
+              `建议 ${result.advice.length} 字`,
+              typeof agent.steer === 'function' ? '已 steer，轮次继续' : '已写进会话',
+              result.reasoning && result.reasoning.downgraded
+                ? `思考强度 ${result.reasoning.requested} 不被模型支持，已降到 ${result.reasoning.effective}`
+                : `思考强度 ${result.reasoning ? result.reasoning.effective : settings.reasoning}`,
+              advisorUsageDetail(result.usage),
+            ].filter((part) => part !== '').join(' · '),
+            model: advisorModelLabel(settings.provider, settings.model),
+            durationMs: result.durationMs,
+          })
+        } else {
+          recordTrace({
+            kind: 'advisor',
+            event: 'skip',
+            noConcerns: true,
+            final: true,
+            sessionId,
+            turn,
+            step: completed,
+            text: '交付前审阅完成：没有意见（不写进会话）',
+            detail: `距上次审阅 ${steps} 步`,
+            model: advisorModelLabel(settings.provider, settings.model),
+            durationMs: result.durationMs,
+          })
+        }
+      } catch (error) {
+        const outcome = advisorOutcomeOf(error)
+        if (outcome === 'steered') {
+          recordTrace({
+            kind: 'advisor',
+            event: 'skip',
+            outcome,
+            final: true,
+            sessionId,
+            turn,
+            step: completed,
+            text: '交付前审阅被打断：用户发来新消息',
+            detail: advisorOutcomeText(outcome),
+            model: advisorModelLabel(settings.provider, settings.model),
+          })
+        } else if (!(payload.signal && payload.signal.aborted)) {
+          log('advisor final review failed', error)
+          recordTrace({
+            kind: 'advisor',
+            event: 'error',
+            outcome,
+            final: true,
+            sessionId,
+            turn,
+            step: completed,
+            text: `交付前审阅失败（${outcome}，轮次照常结束）`,
+            detail: [
+              error && typeof error.code === 'string' ? error.code : '',
+              advisorOutcomeText(outcome),
+            ].filter((part) => part !== '').join(' · '),
+            model: advisorModelLabel(settings.provider, settings.model),
+          })
+        }
+      } finally {
+        state.finalReviewing = false
+      }
+    } catch (error) {
+      log('advisor final review failed', error)
+    }
+  }), 'wdx-relief: advisor final review')
 
   ctx.inject(['systemPrompt'], (scope) => {
     scope.systemPrompt.section({

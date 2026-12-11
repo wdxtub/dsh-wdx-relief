@@ -376,10 +376,12 @@ window.__ModuleLoader__.load({
       'settings.advisor.title': '顾问开关（当前会话）',
       'settings.advisor.description': '开关和模型只作用于当前会话，其它会话各自保留自己的状态。审阅主模型的工作并给出建议；选择入口是输入框右下角模型选择器左边的「顾问」芯片。',
       'settings.advisorMode.title': '顾问介入方式',
-      'settings.advisorMode.description': '选择顾问什么时候查看主模型的工作（全局设置）。',
-      'settings.advisorMode.periodic': '定期审阅',
+      'settings.advisorMode.description': '选择顾问什么时候查看主模型的工作（全局设置）：tool = 主模型需要时自己调 advisor 工具；proactive = 每 N 步由运行时审阅。',
+      'settings.advisorMode.tool': '主模型自行调阅（advisor 工具）',
+      'settings.advisorMode.proactive': '定期审阅（每 N 步）',
+      'settings.advisorMode.periodic': '定期审阅（旧名字）',
       'settings.advisorInterval.title': '审阅间隔',
-      'settings.advisorInterval.description': '主模型每走这么多步，顾问审阅一次。数字越小检查越勤，但更慢、更费电量（全局设置，保存后对所有会话生效）。',
+      'settings.advisorInterval.description': 'proactive 模式下主模型每走这么多步，顾问审阅一次；tool 模式不读这个值。数字越小检查越勤，但更慢、更费电量（全局设置，保存后对所有会话生效）。',
       'settings.advisorInterval.unit': '步',
       'settings.advisorReasoning.title': '顾问思考强度',
       'settings.advisorReasoning.description': '顾问审阅前思考多久。越高审阅越仔细，但更慢、更费 token；模型不支持某档时会自动降到它支持的档位（当前会话设置，选完立即生效）。',
@@ -391,7 +393,7 @@ window.__ModuleLoader__.load({
       'settings.advisorReasoning.high': '高',
       'settings.advisorReasoning.xhigh': '很高',
       'settings.advisorReasoning.max': '最高',
-      'settings.advisor.note': '顾问只读当前对话快照，不调用任何工具；建议会作为运行时上下文进入主模型，并记录在「会话回顾」的审阅里。',
+      'settings.advisor.note': '顾问模型只读当前对话快照，不调用任何工具。tool 模式的建议作为 advisor 工具结果回到主模型；proactive 模式的建议作为运行时上下文进入会话，并记录在「会话回顾」的审阅里。',
       'settings.advisor.saveFirst': '先保存当前设置失败；请重试后再改顾问。',
       'settings.advisorModel.title': '顾问模型',
       'settings.advisorModel.description': '当前会话的顾问模型；输入框旁「顾问」芯片和这里是同一条会话的选择，选完立即生效，不用点保存',
@@ -708,10 +710,12 @@ window.__ModuleLoader__.load({
       'settings.advisor.title': 'Advisor switch (current session)',
       'settings.advisor.description': 'The switch and model apply only to the current session; other sessions keep their own state. The advisor reviews the main model\u2019s work and gives advice; pick it from the Advisor chip left of the composer model selector.',
       'settings.advisorMode.title': 'When the advisor steps in',
-      'settings.advisorMode.description': 'Choose when the advisor looks at the main model\u2019s work.',
-      'settings.advisorMode.periodic': 'Every few steps',
+      'settings.advisorMode.description': 'Choose when the advisor looks at the main model\u2019s work: tool = the main model calls the advisor tool when it needs it; proactive = the runtime reviews every N steps.',
+      'settings.advisorMode.tool': 'The main model calls it',
+      'settings.advisorMode.proactive': 'Every few steps',
+      'settings.advisorMode.periodic': 'Every few steps (legacy name)',
       'settings.advisorInterval.title': 'Review interval',
-      'settings.advisorInterval.description': 'The main model takes this many steps between reviews. Lower values check more often, but cost more time and tokens.',
+      'settings.advisorInterval.description': 'In proactive mode the main model takes this many steps between reviews; tool mode ignores it. Lower values check more often, but cost more time and tokens.',
       'settings.advisorInterval.unit': 'steps',
       'settings.advisorReasoning.title': 'Advisor thinking',
       'settings.advisorReasoning.description': 'How much the advisor thinks before reviewing. Higher means more careful reviews but slower and more tokens; a model that does not support a level is downgraded to one it does (per-session, applied immediately).',
@@ -723,7 +727,7 @@ window.__ModuleLoader__.load({
       'settings.advisorReasoning.high': 'High',
       'settings.advisorReasoning.xhigh': 'Extra high',
       'settings.advisorReasoning.max': 'Max',
-      'settings.advisor.note': 'The advisor reads the current conversation snapshot and calls no tools; its advice enters the main model as runtime context and appears under Reviews in Session review.',
+      'settings.advisor.note': 'The advisor model reads the current conversation snapshot and calls no tools. In tool mode the advice returns as the advisor tool result; in proactive mode it enters the session as runtime context and appears under Reviews in Session review.',
       'settings.advisor.saveFirst': 'Saving the pending settings failed; retry before changing the advisor.',
       'settings.advisorModel.title': 'Advisor model',
       'settings.advisorModel.description': 'The advisor model for the current session; the Advisor chip beside the composer is the same per-session choice, applied immediately without saving.',
@@ -4313,7 +4317,7 @@ window.__ModuleLoader__.load({
                         ? tr(t, 'panel.recapTagLocal', '本地摘要')
                         : tr(t, 'panel.recapTagSummary', '摘要')))),
             ]),
-            // 审阅建议可能很长（最多 300 词）：未展开时行内只折叠显示首行，
+            // 审阅建议可能很长（最多 200 词）：未展开时行内只折叠显示首行，
             // 点行展开后这一行就是全文，避免一屏被一条建议占满。
             h('span', {
               key: 'text',
@@ -5115,6 +5119,7 @@ window.__ModuleLoader__.load({
         if (event === 'ready') fallback = '开始'
         else if (event === 'done') fallback = '完成'
         else if (event === 'skip') fallback = '跳过'
+        else if (event === 'start') fallback = '进行中'
         else if (event === 'error') fallback = '失败'
         return tr(t, 'trace.event.' + event, fallback)
       }
@@ -5124,6 +5129,7 @@ window.__ModuleLoader__.load({
         var meta = []
         if (item.turn > 0) meta.push(trf(t, 'trace.meta.turnStep', { turn: item.turn, step: item.step || 0 }, '第 ' + item.turn + ' 轮 · 第 ' + (item.step || 0) + ' 步'))
         if (item.model) meta.push(item.model)
+        if (item.outcome) meta.push(item.outcome)
         if (item.durationMs > 0) meta.push(formatDuration(item.durationMs, t))
         // 模型只留 meta 这一处；历史条目 + 新条目都可能在 detail 末尾又带一遍。
         var detail = typeof item.detail === 'string' ? item.detail : ''

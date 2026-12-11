@@ -55,6 +55,7 @@ export function createTrace({ limit, now = () => Date.now() } = {}) {
       text: shortText(source.text),
       detail: shortText(source.detail),
       model: shortText(source.model, 120),
+      outcome: shortText(source.outcome, 40),
       durationMs: Number.isFinite(Number(source.durationMs)) ? Math.max(0, Math.round(Number(source.durationMs))) : 0,
     }
     nextId += 1
