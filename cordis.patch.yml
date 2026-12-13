@@ -1,22 +1,17 @@
 # dsh-wdx-relief bundle patch（dsh.bundle manifest 要求的加载配置）
-# 单包单插件：安装后注册预测/回顾/进度/旁问/顾问路由、右侧栏页面、输入框建议与 bundle 配置页。
+# 单包单插件：安装后注册预测/旁问/顾问路由、右侧栏页面、输入框建议与 bundle 配置页。
 - insert:
     - id: wdx-relief
       name: dsh-wdx-relief
       config:
         enabled: true
-        recap: true
         eli5: true
         potatoSister: true
         toolRepair: true
         toolRepairJson: true
         toolRepairLang: zh
         toolRepairMaxCorrections: 2
-        recapActivity: false
-        recapProgress: true
-        recapStallSeconds: 600
-        pendingTurns: 3
-        defaultTab: recaps
+        defaultTab: btw
         advisor: false
         advisorMode: periodic
         advisorInterval: 10

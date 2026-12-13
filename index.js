@@ -1,26 +1,22 @@
 /**
  * dsh-wdx-relief — Host 入口。
  *
- * 十件事：
+ * 九件事：
  * 1. 注册认证路由 `POST /api/wdx-relief/predict`，按会话日志生成「下一句输入」；
- * 2. 注册认证路由 `POST /api/wdx-relief/recap`，按最近一轮生成「现在到哪」；
- * 3. 注册认证路由 `POST /api/wdx-relief/recaps` 读取某会话生成过的回顾历史；
- *    `POST /api/wdx-relief/progress` 生成并追加一条按时间窗的进度摘要（和摘要共用一份历史）；
- * 4. 注册认证路由 `POST /api/wdx-relief/btw`，回答右侧面板里的旁问；
- * 5. 把所有设置暴露成 volatile Config，供设置页读写并即时生效；
- * 6. 注册 `wdx-relief:reply-style` system prompt section，把回复风格编译成短指令；
- * 7. 挂载工具调用泄漏守卫：调用被写成正文、turn 静默结束时当场检测并在同一轮内纠正重发；
- * 8. 顾问模式：主模型每走 N 步，顾问模型只读一次对话快照并给一段短建议，
+ * 2. 注册认证路由 `POST /api/wdx-relief/btw`，回答右侧面板里的旁问；
+ * 3. 把所有设置暴露成 volatile Config，供设置页读写并即时生效；
+ * 4. 注册 `wdx-relief:reply-style` system prompt section，把回复风格编译成短指令；
+ * 5. 挂载工具调用泄漏守卫：调用被写成正文、turn 静默结束时当场检测并在同一轮内纠正重发；
+ * 6. 顾问模式：主模型每走 N 步，顾问模型只读一次对话快照并给一段短建议，
  *    建议作为运行时上下文写进会话，下一步主模型就能读到；
- * 9. 注册 `POST /api/wdx-relief/trace`：摘要、进度、顾问审阅每次触发 / 跳过 / 失败
- *    都记一条，供右侧面板的「日志」Tab 排查「为什么没出现」；
- * 10. 注册 `wdx-relief:potato-sister` system prompt section：土豆姐模式打开时注入
- *    经验主义、根因优先、先复述目标、拔高目标这几类工作要求。
+ * 7. 注册 `POST /api/wdx-relief/trace`：顾问审阅每次触发 / 跳过 / 失败都记一条，
+ *    供右侧面板的「日志」Tab 排查「为什么没出现」；
+ * 8. 注册 `wdx-relief:potato-sister` system prompt section：土豆姐模式打开时注入
+ *    经验主义、根因优先、先复述目标、拔高目标这几类工作要求；
+ * 9. 右侧栏提供旁问与日志面板。
  *
- * 预测、回顾、进度摘要和旁问都走 ctx.llm，不写 session log、不触发 agent loop；
- * 回顾的模型调用直接从服务流式读取，不 append 消息、不注入上下文，
- * 因此输入框上方那一行永远不会进入模型上下文。顾问审阅是唯一的例外：
- * 它的建议必须进入主模型上下文，否则审阅没有意义。
+ * 预测和旁问都走 ctx.llm，不写 session log、不触发 agent loop；
+ * 顾问审阅是唯一的例外：它的建议必须进入主模型上下文，否则审阅没有意义。
  */
 import Schema from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
@@ -54,11 +50,8 @@ import {
 import { createAdvisorPrefs } from './src/advisorPrefs.js'
 import { createBtwService } from './src/btw.js'
 import { createPredictionService } from './src/prediction.js'
-import { buildRecap, countUserTurns, createRecapService } from './src/recap.js'
-import { createRecapHistory } from './src/recapHistory.js'
-import { createProgressWatch, WATCH_TICK_MS } from './src/progressWatch.js'
 import { createTrace } from './src/trace.js'
-import { advisorContextOf, createLlmStats, summarizeRequest, traceContextOf } from './src/llmStats.js'
+import { advisorContextOf, createLlmStats, summarizeRequest } from './src/llmStats.js'
 import { installToolCallRepair } from './src/toolCallRepair.js'
 import { buildPotatoSisterPrompt } from './src/potatoSister.js'
 import { STYLE_VALUES, VERBOSITY_VALUES, buildStylePrompt } from './src/style.js'
@@ -69,9 +62,6 @@ export const name = 'wdx-relief'
 export const inject = ['connection', 'sessions', 'tools']
 
 export const ROUTE_PATH = '/api/wdx-relief/predict'
-export const RECAP_PATH = '/api/wdx-relief/recap'
-export const RECAPS_PATH = '/api/wdx-relief/recaps'
-export const PROGRESS_PATH = '/api/wdx-relief/progress'
 export const BTW_PATH = '/api/wdx-relief/btw'
 export const ADVISOR_PATH = '/api/wdx-relief/advisor'
 export const TRACE_PATH = '/api/wdx-relief/trace'
@@ -81,26 +71,11 @@ export const Config = Schema.object({
     .default(true)
     .volatile()
     .description('根据对话在输入框下方显示下一条消息预测，Tab 填入'),
+  /** 已移除的语义摘要开关；时间线的区间报告接管了这件事。保留字段只为旧配置能继续通过校验。 */
   recap: Schema.boolean()
     .default(true)
     .volatile()
-    .description('输入框上方那一行的语义摘要：每轮用一次便宜模型写「现在到哪」，不进入模型上下文'),
-  recapActivity: Schema.boolean()
-    .default(false)
-    .volatile()
-    .description('输入框上方那一行的活动流水：正在读文件、跑命令、改代码，本地生成，零模型调用'),
-  recapProgress: Schema.boolean()
-    .default(true)
-    .volatile()
-    .description('一轮跑久了还没给用户回复、且有新的动作或后台任务输出时，按设置的间隔用便宜模型写一条这段时间的思路与进展（默认 10 分钟），失败退回本地摘要；整合进右侧栏的「会话回顾」，不单开 Tab'),
-  recapJobs: Schema.boolean()
-    .default(true)
-    .volatile()
-    .description('本轮结束或停在等你回答、而后台任务还在跑时，读取它的最新输出并结合本轮上下文写成一条进度；没有新输出就不记'),
-  recapStallSeconds: Schema.number()
-    .default(600)
-    .volatile()
-    .description('一轮运行中多久没给用户回复后开始记录一条进度，之后每隔这么久再记一条；默认 600 秒 = 10 分钟'),
+    .description('（已移除）语义摘要开关，保留仅为兼容旧配置'),
   advisor: Schema.boolean()
     .default(false)
     .volatile()
@@ -125,15 +100,16 @@ export const Config = Schema.object({
     .default(DEFAULT_ADVISOR_REASONING)
     .volatile()
     .description('顾问思考强度（off/minimal/low/medium/high/xhigh/max）；每条会话可以单独覆盖，会话选择存在本地偏好里。默认 high：审阅质量取决于顾问能不能把对话稿想清楚'),
+  /** 已移除的待跟进窗口；它依赖摘要历史，摘要移除后不再生效。 */
   pendingTurns: Schema.number()
     .default(3)
     .volatile()
-    .description('「会话回顾」里把最近几轮标成待跟进（1–20，默认 3）'),
-  /** 已移除的「摘要与进度模型」选择；摘要现在直接用当前会话模型。保留字段只为旧配置能继续通过校验。 */
+    .description('（已移除）待跟进窗口，保留仅为兼容旧配置'),
+  /** 已移除的独立摘要模型选择；语义摘要已由时间线报告接管。保留字段只为旧配置能继续通过校验。 */
   recapModel: Schema.string()
     .default('')
     .volatile()
-    .description('（已移除）摘要与进度模型选择，保留仅为兼容旧配置'),
+    .description('（已移除）独立摘要模型选择，保留仅为兼容旧配置'),
   /** 已移除的备选模型链，同上。 */
   recapModelChain: Schema.string()
     .default('')
@@ -150,9 +126,9 @@ export const Config = Schema.object({
     .volatile()
     .description('（已移除）旧版锁标签文字，保留仅为兼容旧配置'),
   defaultTab: Schema.union(['untouched', 'recaps', 'btw', 'trace'])
-    .default('recaps')
+    .default('btw')
     .volatile()
-    .description('右侧 WDX Relief 面板第一次打开时默认显示哪个 Tab：会话回顾 / 旁问 / 日志'),
+    .description('右侧 WDX Relief 面板第一次打开时默认显示哪个 Tab：旁问 / 日志'),
   /** 已移除的跨会话待跟进开关；保留字段只为旧 profile 的配置能继续通过校验。 */
   today: Schema.boolean()
     .default(true)
@@ -325,51 +301,6 @@ export function apply(ctx, config) {
     defaultSelection,
     log,
   })
-
-  // 旧版摘要把轮次记成了一百多轮；读取历史时用会话日志还原「这个 seq 落在第几轮」。
-  // 结果按会话缓存，会话有新事件（seq 变了）才重新扫一遍。
-  const turnSeqCache = new Map()
-  function turnAtSeq(sessionId, seq) {
-    if (typeof sessionId !== 'string' || sessionId === '') return 0
-    if (!Number.isInteger(seq) || seq < 0) return 0
-    try {
-      const session = ctx.sessions.get(sessionId)
-      if (session === undefined || session === null) return 0
-      if (typeof session.snapshotEvents !== 'function') return 0
-      const currentSeq = typeof session.seq === 'number' ? session.seq : 0
-      let turns = null
-      const cached = turnSeqCache.get(sessionId)
-      if (cached !== undefined && cached.seq === currentSeq) turns = cached.turns
-      if (turns === null) {
-        turns = []
-        const events = session.snapshotEvents()
-        for (const event of Array.isArray(events) ? events : []) {
-          if (!event || event.type !== 'turn/start') continue
-          const turn = event.data && Number.isInteger(event.data.turn) ? event.data.turn : 0
-          if (turn < 1 || !Number.isInteger(event.seq)) continue
-          turns.push({ seq: event.seq, turn })
-        }
-        turns.sort((left, right) => left.seq - right.seq)
-        turnSeqCache.set(sessionId, { seq: currentSeq, turns })
-      }
-      let best = 0
-      for (const item of turns) {
-        if (item.seq > seq) break
-        if (item.turn > best) best = item.turn
-      }
-      return best
-    } catch {
-      return 0
-    }
-  }
-
-  const recapHistory = createRecapHistory({
-    file: join(dshHome, 'wdx-relief', 'recaps.json'),
-    log,
-    turnAtSeq,
-  })
-  // 插件卸载后，旧实例的 Host 兜底/摘要回调可能还在飞；别再让它落盘。
-  ctx.effect(() => () => recapHistory.dispose(), 'wdx-relief: dispose recap history')
 
   const advisorPrefs = createAdvisorPrefs({
     file: join(dshHome, 'wdx-relief', 'advisor.json'),
@@ -727,7 +658,7 @@ export function apply(ctx, config) {
   })
 
   /**
-   * 摘要和进度用「当前会话模型」：这条会话此刻用的那个模型，而不是另选一个。
+   * 摘要用「当前会话模型」：这条会话此刻用的那个模型，而不是另选一个。
    * 会话还没起 agent 时退回部署默认模型；两者都没有就退回本地摘要。
    */
   const modelForSession = (sessionId) => {
@@ -746,10 +677,7 @@ export function apply(ctx, config) {
     return defaultSelection()
   }
 
-  // 页面不在前台（窗口被遮挡、App Nap、整页关掉）时客户端发不出 /progress，
-  // 那一整段时间在「会话回顾」里就是空白。这里让 Host 自己看会话事件补一条本地进度：
-  // 客户端先写、Host 晚 2 分钟才补，去重键和路由完全一致。
-  // 「日志」Tab 的记录：摘要、进度、顾问审阅每次触发 / 跳过 / 失败都留一条，
+  // 「日志」Tab 的记录：摘要、顾问审阅每次触发 / 跳过 / 失败都留一条，
   // 纯内存环形缓冲，面板按会话读。
   const trace = createTrace()
   const llmStats = createLlmStats()
@@ -772,15 +700,12 @@ export function apply(ctx, config) {
   }
 
   /**
-   * 统计三类调用：agent loop 的主力请求、顾问审阅、摘要/进度。
+   * 统计两类调用：agent loop 的主力请求和顾问审阅。
    * 主力请求由 agent loop 组装：带 sessionId 和 toolHistory，顶层没有 system；
-   * 摘要/进度由 `src/recap.js` 在调用前用 `markTraceCall` 标过（WeakMap）；
    * 标题、压缩、预测、旁问和顾问自己的请求不计。
    */
   function statsTargetOf(options) {
     if (options === null || typeof options !== 'object') return null
-    const trace = traceContextOf(options)
-    if (trace !== null && trace.sessionId !== '') return { kind: 'summary', sessionId: trace.sessionId }
     const advisor = advisorContextOf(options)
     if (advisor !== null && advisor.sessionId !== '') return { kind: 'advisor', sessionId: advisor.sessionId }
     if (typeof options.sessionId !== 'string' || options.sessionId === '') return null
@@ -867,165 +792,18 @@ export function apply(ctx, config) {
     return stream
   }), 'wdx-relief: model usage stats')
 
-  /**
-   * 把一次摘要结果记进「日志」：结论（写成了 / 跳过 / 模型失败）+ 模型 + 正文开头。
-   * 面板上「摘要没出现」时，看这条就知道是没触发、还是触发后被跳过了。
-   */
-  function recordRecapTrace(source, sessionId, turn, result) {
-    // 命中缓存的请求不是新的决策：同一轮已经有一条「完成」记录，结果也一样。
-    // 页面刷新、插件热重载、开多个页面都会重新请求一次摘要；每次都记一条
-    // 「命中缓存」只会把日志刷满，看起来像模型被反复调用（其实没有）。
-    if (result && result.cached === true) return
-    const disabled = Boolean(result && result.disabled)
-    const skipped = result && typeof result.skipped === 'string' ? result.skipped : ''
-    const degraded = Boolean(result && result.degraded)
-    const summary = result && result.recap && typeof result.recap.summary === 'string' ? result.recap.summary : ''
-    const details = [`来源 · ${source}`]
-    if (disabled) details.push('语义摘要已关闭')
-    if (skipped === 'min-turns') details.push('还没到最少轮次')
-    else if (skipped === 'cooldown') details.push('冷却中，沿用上一条')
-    if (degraded) details.push('模型不可用，已用本地兜底')
-    recordTrace({
-      kind: 'recap',
-      // 模型失败退回本地拼接时，日志不能还显示「完成」；这是用户排查
-      // 「为什么摘要像命令流水」的唯一入口。
-      event: disabled || skipped !== '' ? 'skip' : (degraded ? 'error' : 'done'),
-      sessionId,
-      turn,
-      text: summary === '' ? '这一轮没有写出摘要' : summary,
-      detail: details.join(' · '),
-      model: result && typeof result.model === 'string' ? result.model : '',
-    })
-  }
-
-  // 客户端在 /progress 里带当前 UI 语言；Host 兜底记在页面隐藏之后，沿用
-  // 这条会话最后一次看到的语言（没有就 zh），避免英文界面里混进中文摘要。
-  const progressLangs = new Map()
-  const progressWatch = createProgressWatch({
-    history: recapHistory,
-    config,
-    log,
-    trace: (item) => recordTrace({ ...item, kind: 'progress' }),
-    langForSession: (sessionId) => progressLangs.get(sessionId) || 'zh',
-  })
-
-  const recapService = createRecapService({
-    config,
-    sessions: ctx.sessions,
-    llm: () => ctx.get('llm'),
-    modelForSession,
-    history: recapHistory,
-    log,
-  })
-
-  // 客户端只在「这个会话在前台、且刚好看到本轮结束」时请求摘要；切走、关掉面板
-  // 或整页刷新都会漏掉这一轮。turn/end 时在 Host 侧补一条，快照在回调里同步拍下，
-  // 避免下一轮已经开始后把两轮混在一起。若客户端也在同一刻请求，服务层缓存 /
-  // inFlight 会合并成一次模型调用。
+  // 一轮结束，顾问的守卫/关注点不再跨轮；顺手把 per-session 状态删掉，
+  // 避免 advisorStates 随会话数一直长。
   ctx.effect(() => ctx.on('session/event', (session, event) => {
     try {
       if (!event || event.type !== 'turn/end') return
       const sessionId = session && typeof session.id === 'string' ? session.id : ''
       if (sessionId === '') return
-      // 一轮结束，顾问的守卫/关注点不再跨轮；顺手把 per-session 状态删掉，
-      // 避免 advisorStates 随会话数一直长。
       advisorStates.delete(sessionId)
-      if (readVolatile(config, 'recap') === false) return
-      const header = session.header
-      // 子会话的每一轮都补摘要只会刷屏，也不在用户看的会话列表里。
-      if (header && header.origin === 'subagent') return
-      let messages
-      try {
-        messages = session.deriveMessages()
-      } catch (error) {
-        // 一条会话的派生失败不能让整个 turn/end 监听器抛出去。
-        log('[wdx-relief] host recap fallback derive failed', error)
-        return
-      }
-      const eventTurn = event && event.data && Number.isInteger(event.data.turn) && event.data.turn >= 1 ? event.data.turn : 0
-      // 上下文压缩后 deriveMessages 会变短，countUserTurns 会突然变小；优先用 turn/end
-      // 事件自带的轮次，保证摘要和进度条目落在同一个轮次组里。
-      const turn = eventTurn > 0 ? eventTurn : countUserTurns(messages)
-      const recap = buildRecap(messages)
-      if (turn < 1 || recap === null) return
-      recapService.recapCaptured(sessionId, { turn, recap, turnSource: eventTurn > 0 ? 'event' : 'count' }).then((result) => {
-        recordRecapTrace('Host 兜底（turn/end 快照）', sessionId, turn, result)
-      }).catch((error) => {
-        log('host recap fallback failed', error)
-        recordTrace({
-          kind: 'recap',
-          event: 'error',
-          sessionId,
-          turn,
-          text: 'Host 兜底摘要失败',
-          detail: error && error.message ? String(error.message).slice(0, 300) : String(error),
-        })
-      })
     } catch (error) {
-      log('host recap fallback failed', error)
+      log('advisor turn reset failed', error)
     }
-  }), 'wdx-relief: host recap fallback')
-
-  // 插件可能在 turn 中途重载：第一次看到的不是 turn/start 时，从会话日志
-  // 回放「最近一个 turn/start 到现在」，把观察状态补出来；只回放当前轮，
-  // 避免把过去的 turn/end 也补写成新条目。
-  const progressHydrated = new Set()
-  const sameHostEvent = (left, right) => {
-    if (!left || !right) return false
-    if (typeof left.seq === 'number' && typeof right.seq === 'number') return left.seq === right.seq
-    return left.type === right.type && Number(left.time) === Number(right.time)
-  }
-  const hydrateProgress = (session, event) => {
-    if (typeof session.snapshotEvents !== 'function') return null
-    let snapshot
-    try {
-      snapshot = session.snapshotEvents()
-    } catch (error) {
-      log('host progress hydrate snapshot failed', error)
-      return null
-    }
-    if (!Array.isArray(snapshot) || snapshot.length === 0) return null
-    let start = -1
-    for (let index = snapshot.length - 1; index >= 0; index -= 1) {
-      if (snapshot[index] && snapshot[index].type === 'turn/start') { start = index; break }
-    }
-    if (start === -1) return null
-    let included = false
-    for (let index = start; index < snapshot.length; index += 1) {
-      const item = snapshot[index]
-      if (item === null || typeof item !== 'object') continue
-      if (sameHostEvent(item, event)) included = true
-      progressWatch.observe(session, item)
-    }
-    return included
-  }
-  ctx.effect(() => ctx.on('session/event', (session, event) => {
-    const id = session && typeof session.id === 'string' ? session.id : ''
-    let alreadyObserved = false
-    if (id !== '' && !progressHydrated.has(id) && event && event.type !== 'turn/start') {
-      const included = hydrateProgress(session, event)
-      if (included !== null) {
-        progressHydrated.add(id)
-        // 快照已经包含当前事件时，回放里已经处理过它，不能再 observe 一次。
-        alreadyObserved = included === true
-      }
-    }
-    if (!alreadyObserved) progressWatch.observe(session, event)
-    if (id !== '') progressHydrated.add(id)
-  }), 'wdx-relief: host progress fallback')
-
-  // 每 30 秒扫一次：只给「这一档有活动、客户端过了让出期还没写」的窗口补本地进度。
-  ctx.effect(() => {
-    const timer = setInterval(() => {
-      try {
-        progressWatch.sweep(Date.now())
-      } catch (error) {
-        log('host progress sweep failed', error)
-      }
-    }, WATCH_TICK_MS)
-    if (typeof timer.unref === 'function') timer.unref()
-    return () => clearInterval(timer)
-  }, 'wdx-relief: host progress ticker')
+  }), 'wdx-relief: advisor turn reset')
 
   const btwService = createBtwService({
     sessions: ctx.sessions,
@@ -1036,7 +814,7 @@ export function apply(ctx, config) {
   })
 
   /**
-   * 设置页用：把「摘要/进度到底用哪个模型」摊开，而不是让用户猜。
+   * 设置页用：把模型目录摊开，而不是让用户猜。
    * 返回模型目录（下拉选择用）、当前默认模型，以及按配置（或草稿）解析出的
    * 实际候选顺序（带来源：首选 / 备选 / 默认兜底）。
    */
@@ -1572,20 +1350,6 @@ export function apply(ctx, config) {
               signatures: new Set(state.executed instanceof Set ? state.executed : []),
             }
           }
-          recapHistory.append({
-            sessionId,
-            seq: session.seq,
-            kind: 'advisor',
-            turn,
-            step: completedSteps(step),
-            steps,
-            provider: settings.provider,
-            model: settings.model,
-            modelName: advisorModelLabel(settings.provider, settings.model),
-            summary: result.advice,
-            at: Date.now(),
-            durationMs: result.durationMs,
-          })
           recordTrace({
             kind: 'advisor',
             event: 'done',
@@ -1796,21 +1560,6 @@ export function apply(ctx, config) {
           })
           if (typeof agent.steer === 'function') agent.steer(message)
           else session.append('user/message', message, { surfaceOp: 'append' })
-          recapHistory.append({
-            sessionId,
-            seq: session.seq,
-            kind: 'advisor',
-            final: true,
-            turn,
-            step: completed,
-            steps,
-            provider: settings.provider,
-            model: settings.model,
-            modelName: advisorModelLabel(settings.provider, settings.model),
-            summary: result.advice,
-            at: Date.now(),
-            durationMs: result.durationMs,
-          })
           recordTrace({
             kind: 'advisor',
             event: 'done',
@@ -1918,169 +1667,6 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: (request) => handleRequest(request, (sessionId, signal) => prediction.predict(sessionId, signal)),
     })
-    const disposeRecap = ctx.connection.fetch.register({
-      path: RECAP_PATH,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: (request) => handleRequest(request, async (sessionId, signal, body) => {
-        const requestedTurn = Number(body && body.turn)
-        try {
-          const result = await recapService.recap(sessionId, signal, body.turn)
-          recordRecapTrace('客户端请求', sessionId, Number(result && result.turn) || (Number.isInteger(requestedTurn) ? requestedTurn : 0), result)
-          return result
-        } catch (error) {
-          recordTrace({
-            kind: 'recap',
-            event: 'error',
-            sessionId,
-            turn: Number.isInteger(requestedTurn) ? requestedTurn : 0,
-            text: '摘要请求失败',
-            detail: error && error.message ? String(error.message).slice(0, 300) : String(error),
-          })
-          throw error
-        }
-      }),
-    })
-    const disposeRecaps = ctx.connection.fetch.register({
-      path: RECAPS_PATH,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: (request) => handleRequest(request, (sessionId, signal, body) => {
-        if (typeof sessionId !== 'string' || sessionId === '') {
-          const error = new Error('sessionId is required')
-          error.code = 'invalid-params'
-          throw error
-        }
-        return { items: recapHistory.list(sessionId) }
-      }),
-    })
-    const disposeProgress = ctx.connection.fetch.register({
-      path: PROGRESS_PATH,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: (request) => handleRequest(request, async (sessionId, signal, body) => {
-        if (typeof sessionId !== 'string' || sessionId === '') {
-          const error = new Error('sessionId is required')
-          error.code = 'invalid-params'
-          throw error
-        }
-        const session = ctx.sessions.get(sessionId)
-        if (session === undefined) {
-          const error = new Error(`session "${sessionId}" is unavailable`)
-          error.code = 'not-found'
-          throw error
-        }
-        const entry = body && typeof body.entry === 'object' && body.entry !== null ? body.entry : body
-        progressLangs.set(sessionId, entry.lang === 'en' ? 'en' : 'zh')
-        const requestedTurn = Number(entry.turn)
-        const bucket = Number(entry.bucket)
-        const summary = typeof entry.summary === 'string' ? entry.summary.slice(0, 500) : ''
-        if (!Number.isInteger(requestedTurn) || requestedTurn < 1 || !Number.isInteger(bucket) || bucket < 1 || summary.trim() === '') {
-          const error = new Error('turn, bucket and summary are required')
-          error.code = 'invalid-params'
-          throw error
-        }
-        const anchor = Number(entry.anchor) || 0
-        const jobId = typeof entry.jobId === 'string' ? entry.jobId.slice(0, 80) : ''
-        const jobName = typeof entry.jobName === 'string' ? entry.jobName.slice(0, 120) : ''
-        // 同一个后台任务的进度都落在它启动的那一轮：客户端每次可能处在不同轮次，
-        // 历史里按任务起点（anchor）找到最早的轮次并沿用；旧条目也一并收拢，
-        // 免得同一个任务在回顾里被拆到好几个轮次组。
-        let turn = requestedTurn
-        if (jobId !== '') {
-          const priorTurn = recapHistory.jobTurnFor(sessionId, anchor, jobId)
-          if (priorTurn > 0) turn = priorTurn
-          if (entry.digest && typeof entry.digest === 'object') {
-            // 任务起点那一轮的摘要里存了真实的用户目标和最后回复；优先用它，
-            // 比「最早一条任务进度的 jobGoal」可靠（后者可能是任务启动后才写的）。
-            const originUser = recapHistory.turnUserFor(sessionId, turn)
-            const originReply = recapHistory.turnReplyFor(sessionId, turn)
-            if (originUser !== '') entry.digest.goal = originUser
-            else {
-              const originGoal = recapHistory.jobGoalFor(sessionId, anchor)
-              if (originGoal !== '') entry.digest.goal = originGoal
-            }
-            if (originReply !== '') entry.digest.turnReply = originReply
-          }
-        }
-        // 页面刷新后客户端可能重发同一档；历史里已有就不再调一次模型。
-        // 例外：这一档只有 Host 的本地兜底摘要，而客户端带了 digest 可以生成模型版本；
-        // 放行一次，让 recapHistory 用模型版本替换它（turn 刚好卡在档尾结束时常见）。
-        // 页面刷新后 turn/start 可能已滚出事件窗口，客户端算出的 anchor 会偏移；
-        // 同一轮的同一档不能因为 anchor 不同就重复写。后台任务按 jobId 分辨，
-        // 非任务进度按 (turn, bucket) 分辨。
-        const duplicate = recapHistory.list(sessionId).find((item) => item.kind === 'progress'
-          && item.turn === turn
-          && item.bucket === bucket
-          && (jobId !== '' ? item.jobId === jobId : (item.jobId || '') === ''))
-        const canUpgradeHostLocal = duplicate !== undefined
-          && duplicate.host === true
-          && duplicate.generated !== true
-          && (duplicate.anchor || 0) === anchor
-          && entry.digest !== null && typeof entry.digest === 'object'
-        if (duplicate !== undefined && !canUpgradeHostLocal) {
-          recordTrace({
-            kind: 'progress',
-            event: 'skip',
-            sessionId,
-            turn,
-            step: Number(entry.steps) || 0,
-            text: '这一档已经有记录，不再重复写',
-            detail: `客户端请求 · 第 ${bucket} 档`,
-          })
-          return { appended: false }
-        }
-        // 记录时间按「收到这一档的时刻」算。模型生成可能慢几十秒，用生成完成时间
-        // 会让面板上的两条进度看起来更挤，也会让组头「用时」偏长。
-        const capturedAt = Date.now()
-        // 新客户端会带一段「这 10 分钟的思考/动作」；有 digest 时让 Host 用便宜模型
-        // 写成叙述性进展。模型不可用或摘要功能关闭时保留客户端兜底文案。
-        const generated = entry.digest && typeof entry.digest === 'object'
-          ? await recapService.summarizeProgress(sessionId, entry, request.signal).catch(() => null)
-          : null
-        const finalSummary = generated !== null ? generated.summary : summary
-        const appended = recapHistory.append({
-          sessionId,
-          seq: session.seq,
-          kind: 'progress',
-          turn,
-          bucket,
-          anchor,
-          jobId,
-          jobName,
-          jobGoal: entry.digest && typeof entry.digest.goal === 'string' ? entry.digest.goal.slice(0, 200) : '',
-          status: entry.status === 'running' ? 'running' : 'stalled',
-          summary: finalSummary,
-          activity: typeof entry.activity === 'string' ? entry.activity.slice(0, 300) : '',
-          elapsedMs: Number(entry.elapsedMs) || 0,
-          silenceMs: Number(entry.silenceMs) || 0,
-          steps: Number(entry.steps) || 0,
-          windowMs: Number(entry.windowMs) || 0,
-          windowFromMs: Number(entry.windowFromMs) || 0,
-          windowToMs: Number(entry.windowToMs) || 0,
-          turnStartedAt: Number(entry.turnStartedAt) || 0,
-          generated: generated !== null,
-          at: capturedAt,
-        })
-        recordTrace({
-          kind: 'progress',
-          event: appended ? 'done' : 'error',
-          sessionId,
-          turn,
-          step: Number(entry.steps) || 0,
-          text: finalSummary,
-          detail: [
-            '客户端请求',
-            `第 ${bucket} 档`,
-            generated !== null ? '模型改写' : '用客户端兜底文案',
-            jobName !== '' ? `后台任务 · ${jobName}` : '',
-            appended ? '' : '历史写盘失败（重启/权限？）',
-          ].filter((part) => part !== '').join(' · '),
-          model: generated !== null && typeof generated.model === 'string' ? generated.model : '',
-        })
-        return appended ? { appended: true } : { appended: false, reason: 'write-failed' }
-      }),
-    })
     const disposeBtw = ctx.connection.fetch.register({
       path: BTW_PATH,
       methods: ['POST'],
@@ -2093,8 +1679,8 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: (request) => handleRequest(request, (sessionId, signal, body) => advisorPayload(body, sessionId)),
     })
-    // 「日志」Tab：摘要 / 进度 / 顾问审阅每次触发、跳过、失败都在这里读得到。
-    // clear 只清这一份内存记录，不动 recaps.json 里的历史。
+    // 「日志」Tab：摘要 / 顾问审阅每次触发、跳过、失败都在这里读得到。
+    // clear 只清这一份内存记录。
     const disposeTrace = ctx.connection.fetch.register({
       path: TRACE_PATH,
       methods: ['POST'],
@@ -2124,13 +1710,10 @@ export function apply(ctx, config) {
     })
     return () => {
       void disposePredict()
-      void disposeRecap()
-      void disposeRecaps()
-      void disposeProgress()
       void disposeBtw()
       void disposeAdvisor()
       void disposeTrace()
     }
-  }, 'wdx-relief: prediction, recap, progress, btw and advisor routes')
-  console.log(`[wdx-relief] 路由已注册：${ROUTE_PATH}、${RECAP_PATH}、${RECAPS_PATH}、${PROGRESS_PATH}、${BTW_PATH}、${ADVISOR_PATH}、${TRACE_PATH}`)
+  }, 'wdx-relief: prediction, btw and advisor routes')
+  console.log(`[wdx-relief] 路由已注册：${ROUTE_PATH}、${BTW_PATH}、${ADVISOR_PATH}、${TRACE_PATH}`)
 }

@@ -4,9 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { ADVISOR_PATH, RECAPS_PATH, TRACE_PATH, Config, apply } from '../index.js'
-import { createRecapHistory } from '../src/recapHistory.js'
-import { markTraceCall } from '../src/llmStats.js'
+import { ADVISOR_PATH, TRACE_PATH, Config, apply } from '../index.js'
 import {
   ADVISOR_GUARD_STEPS,
   ADVISOR_GUARD_REPEAT,
@@ -58,10 +56,6 @@ function config(overrides = {}) {
   const values = {
     enabled: true,
     recap: false,
-    recapProgress: false,
-    recapActivity: false,
-    recapJobs: false,
-    recapStallSeconds: 600,
     pendingTurns: 3,
     recapModel: '',
     recapModelChain: '',
@@ -324,36 +318,6 @@ test('trace stats reports the main model usage, TTFT and tokens per second', asy
   assert.equal(stats.input.main.messages[1].preview, 'hello')
   assert.equal(stats.advisor.calls, 0)
   assert.equal(stats.input.advisor, null)
-})
-
-test('trace stats include summary/progress model usage', async () => {
-  const host = createHost()
-  apply(host.ctx, config())
-  const options = markTraceCall({
-    provider: 'p',
-    model: 'cheap',
-    messages: [{ role: 'user', content: [{ type: 'text', text: 'summarize this turn' }] }],
-    maxTokens: 200,
-    temperature: 0.3,
-  }, { sessionId: 'session-advisor', kind: 'summary' })
-  const chunks = [
-    { type: 'text-delta', text: 'summary text' },
-    { type: 'usage', usage: { inputTokens: 90, outputTokens: 12, cacheReadTokens: 30, cacheWriteTokens: 0 } },
-    { type: 'finish', reason: { kind: 'stop' } },
-  ]
-  await host.dispatchStream(options, chunks)
-  const trace = await callRoute(host, TRACE_PATH, { sessionId: 'session-advisor' })
-  const stats = trace.stats
-  assert.ok(stats !== null)
-  assert.equal(stats.summary.calls, 1)
-  assert.equal(stats.summary.usageCalls, 1)
-  assert.equal(stats.summary.inputTokens, 90)
-  assert.equal(stats.summary.outputTokens, 12)
-  assert.equal(stats.summary.cacheReadTokens, 30)
-  assert.equal(stats.summary.model, 'cheap')
-  assert.ok(stats.summary.avgTtftMs > 0)
-  assert.ok(stats.summary.tokensPerSecond > 0)
-  assert.equal(stats.input.summary.kind, 'summary')
 })
 
 test('trace stats include advisor usage from reviews', async () => {
@@ -706,9 +670,8 @@ test('the advisor prompt tells the model to answer without NO_CONCERNS and under
   assert.equal(prompt[0].text, 'user: 修测试')
 })
 
-test('a review whose advice opens with NO_CONCERNS reaches the session and history cleaned', async () => {
+test('a review whose advice opens with NO_CONCERNS reaches the session cleaned', async () => {
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
   const advice = 'NO_CONCERNS 之外——有两点必须现在确认：1. **入口范围与用户原话不符**。'
   const host = createHost({ outputs: [advice] })
   apply(host.ctx, config())
@@ -718,21 +681,14 @@ test('a review whose advice opens with NO_CONCERNS reaches the session and histo
   const injected = host.appended[0].content[0].text
   assert.equal(injected.includes('NO_CONCERNS'), false, `注入的建议不能带标记：${injected}`)
   assert.ok(injected.includes('有两点必须现在确认'))
-  const history = await callRoute(host, RECAPS_PATH, { sessionId: 'session-advisor' })
-  const review = history.items.find((item) => item.kind === 'advisor')
-  assert.ok(review)
-  assert.equal(review.summary.includes('NO_CONCERNS'), false, `历史里的建议不能带标记：${review.summary}`)
-  assert.ok(review.summary.startsWith('有两点必须现在确认'))
   const trace = await callRoute(host, TRACE_PATH, { sessionId: 'session-advisor' })
   const done = trace.items.find((item) => item.kind === 'advisor' && item.event === 'done')
   assert.ok(done)
   assert.equal(String(done.text).includes('NO_CONCERNS'), false, '日志里显示的建议也不能带标记')
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
 })
 
 test('a final reply after unreviewed work gets a delivery review and steers the turn open', async () => {
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
   const host = createHost({ outputs: ['交付前还要补：入口范围没核对。'] })
   apply(host.ctx, config({ advisorInterval: 50 }))
   await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
@@ -746,11 +702,6 @@ test('a final reply after unreviewed work gets a delivery review and steers the 
   const steered = host.steered[0].content[0].text
   assert.ok(steered.includes('在你结束这一轮之前'))
   assert.ok(steered.includes('交付前还要补'))
-  const history = await callRoute(host, RECAPS_PATH, { sessionId: 'session-advisor' })
-  const review = history.items.find((item) => item.kind === 'advisor')
-  assert.ok(review, '交付前审阅要写进会话回顾')
-  assert.equal(review.summary.includes('NO_CONCERNS'), false)
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
 })
 
 test('a single-step answer with no prior work is not delivery-reviewed', async () => {
@@ -959,7 +910,7 @@ test('enabling the advisor keeps a Config-only model selection', async () => {
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
 })
 
-test('step 10 does not review; step 11 reviews, injects advice and records history', async () => {
+test('step 10 does not review; step 11 reviews and injects advice', async () => {
   const host = createHost()
   apply(host.ctx, config())
   await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
@@ -980,17 +931,6 @@ test('step 10 does not review; step 11 reviews, injects advice and records histo
   assert.ok(String(stream.system).includes('NO_CONCERNS'))
   assert.ok(transcriptText(stream.messages[0].content).includes('1 test failed'))
 
-  const history = await callRoute(host, RECAPS_PATH, { sessionId: 'session-advisor' })
-  const review = history.items.find((item) => item.kind === 'advisor')
-  assert.ok(review)
-  assert.equal(review.turn, 1)
-  assert.equal(review.step, 10)
-  assert.equal(review.steps, 10)
-  assert.equal(review.provider, 'p')
-  assert.equal(review.model, 'strong')
-  assert.equal(review.modelName, 'M4 High')
-  assert.ok(review.summary.startsWith('先核对'))
-
   // 同一步的重试不重复审阅；再走到第 21 步才轮到下一次。
   await host.dispatchPreStep(preStepPayload(host, 11))
   assert.equal(host.streamCalls(), 1)
@@ -1004,12 +944,9 @@ test('NO_CONCERNS injects nothing but still restarts the interval', async () => 
   const host = createHost({ outputs: ['NO_CONCERNS'] })
   apply(host.ctx, config())
   await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
   await host.dispatchPreStep(preStepPayload(host, 11))
   assert.equal(host.streamCalls(), 1)
   assert.equal(host.appended.length, 0)
-  const history = await callRoute(host, RECAPS_PATH, { sessionId: 'session-advisor' })
-  assert.equal(history.items.some((item) => item.kind === 'advisor'), false)
   await host.dispatchPreStep(preStepPayload(host, 21))
   assert.equal(host.streamCalls(), 2)
 })
@@ -1185,42 +1122,6 @@ test('a configured interval changes when the next review happens', async () => {
   assert.equal(host.streamCalls(), 2)
 })
 
-test('review history keeps the summary entry for the same turn', async () => {
-  const host = createHost()
-  apply(host.ctx, config())
-  await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
-  await host.dispatchPreStep(preStepPayload(host, 11))
-  const file = join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json')
-  const stored = JSON.parse(readFileSync(file, 'utf8'))
-  const kinds = stored.entries.map((entry) => entry.kind)
-  assert.deepEqual(kinds, ['advisor'])
-  // 同一轮再写一条普通摘要不会被顾问条目挡住。
-  const history = await callRoute(host, RECAPS_PATH, { sessionId: 'session-advisor' })
-  assert.equal(history.items.filter((item) => item.kind === 'advisor').length, 1)
-})
-
-
-test('recap history keeps one advisor review per (turn, step) and does not block the summary', () => {
-  const file = join(process.env.DSH_HOME, 'wdx-relief', 'history-advisor-test.json')
-  const history = createRecapHistory({ file })
-  assert.equal(history.append({
-    sessionId: 's', kind: 'advisor', turn: 1, step: 10, summary: '先核对断言', provider: 'p', model: 'm',
-  }), true)
-  assert.equal(history.append({
-    sessionId: 's', kind: 'advisor', turn: 1, step: 10, summary: '重复', provider: 'p', model: 'm',
-  }), false)
-  assert.equal(history.append({
-    sessionId: 's', kind: 'advisor', turn: 1, step: 20, summary: '第二步', provider: 'p', model: 'm',
-  }), true)
-  assert.equal(history.append({
-    sessionId: 's', turn: 1, summary: '这一轮的摘要', user: '要求', assistant: '回复',
-  }), true)
-  const items = history.list('s')
-  assert.deepEqual(items.map((item) => item.kind), [null, 'advisor', 'advisor'])
-  assert.ok(items.some((item) => item.summary === '这一轮的摘要'))
-})
-
 test('advice fingerprint groups the same concern across rewordings', () => {
   // 点名同一个对象（反引号内的文件/命令）就算同一个关注点，措辞变化不影响。
   const a = adviceFingerprint('停止扫描 `app.asar` 里的 `dsh-api-session-controller`')
@@ -1237,7 +1138,6 @@ test('second identical concern names the repeat and raises the guard', async () 
   const host = createHost({ outputs: ['NO_CONCERNS', advice, advice] })
   apply(host.ctx, config())
   await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
 
   // 第 1 次审阅：NO_CONCERNS，不注入。
   await host.dispatchPreStep(preStepPayload(host, 11))
@@ -1267,7 +1167,6 @@ test('a raised guard only covers the session that raised it', async () => {
   const host = createHost({ outputs: ['NO_CONCERNS', advice, advice] })
   apply(host.ctx, config())
   await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
   await host.dispatchPreStep(preStepPayload(host, 11))
   await host.dispatchPreStep(preStepPayload(host, 21))
   await host.dispatchPreStep(preStepPayload(host, 31))
@@ -1372,7 +1271,6 @@ test('guard expires after the step window and clears on new user input', async (
   const host = createHost({ outputs: ['NO_CONCERNS', advice, advice] })
   apply(host.ctx, config())
   await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
 
   await host.dispatchPreStep(preStepPayload(host, 11))
   await host.dispatchPreStep(preStepPayload(host, 21))
@@ -1449,7 +1347,6 @@ test('status and catalog mark a same-model advisor and expose the override flag'
 
 test('a new guard immediately covers calls executed before the review raised it', async () => {
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
   const advice = '停止扫描 `app.asar` 里的 `dsh-api-session-controller`，结论早已足够。'
   const host = createHost({ outputs: ['NO_CONCERNS', advice, advice] })
   apply(host.ctx, config())
@@ -1467,7 +1364,6 @@ test('a new guard immediately covers calls executed before the review raised it'
 
 test('the guard clock advances while reviews are skipped as sameAsMain', async () => {
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
   const advice = '停止扫描 `app.asar` 里的 `dsh-api-session-controller`，结论早已足够。'
   const host = createHost({ outputs: ['NO_CONCERNS', advice, advice] })
   apply(host.ctx, config())
@@ -1490,7 +1386,6 @@ test('the guard clock advances while reviews are skipped as sameAsMain', async (
 
 test('the guard expires after ten steps even when the review interval is longer', async () => {
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
   const advice = '停止扫描 `app.asar` 里的 `dsh-api-session-controller`，结论早已足够。'
   // interval=20：第 21、41 步审阅；41 步立守卫（到期步 50），下次审阅要到 61 步。
   const host = createHost({ outputs: [advice, advice] })
@@ -1511,7 +1406,6 @@ test('the guard expires after ten steps even when the review interval is longer'
 
 test('turning the advisor off releases its repeat-call guard immediately', async () => {
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
-  rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'recaps.json'), { force: true })
   const advice = '停止扫描 `app.asar` 里的 `dsh-api-session-controller`，结论早已足够。'
   const host = createHost({ outputs: ['NO_CONCERNS', advice, advice] })
   apply(host.ctx, config())

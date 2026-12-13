@@ -79,7 +79,7 @@ function loadClient(options = {}) {
   const registrations = []
   let advisorEnabled = true
   const form = {
-    getSnapshot: () => ({ status: 'ready', value: { enabled: true, recap: true, defaultTab: 'recaps', advisor: advisorEnabled }, writable: true }),
+    getSnapshot: () => ({ status: 'ready', value: { enabled: true, defaultTab: 'btw', advisor: advisorEnabled }, writable: true }),
     subscribe: () => () => {},
     mutate: () => Promise.resolve(true),
   }
@@ -274,16 +274,10 @@ function settingsSnapshot(overrides = {}) {
     writable: true,
     saving: false,
     enabled: { text: 'true', overridden: false },
-    recap: { text: 'true', overridden: false },
-    recapProgress: { text: 'true', overridden: false },
-    recapStallSeconds: { text: '600', overridden: false },
-    pendingTurns: { text: '3', overridden: false },
-    recapActivity: { text: 'false', overridden: false },
-    recapJobs: { text: 'true', overridden: false },
     advisor: { text: 'true', overridden: false },
     advisorMode: { text: 'periodic', overridden: false },
     advisorInterval: { text: '10', overridden: false },
-    defaultTab: { text: 'recaps', overridden: false },
+    defaultTab: { text: 'btw', overridden: false },
     verbosity: { text: 'low', overridden: false },
     actionable: { text: 'true', overridden: false },
     eli5: { text: 'true', overridden: false },
@@ -510,46 +504,9 @@ test('advice, failures and turn changes break the no-concerns fold', () => {
   assert.equal(second.groups.length, 2)
 
   // 只有一条没有意见时不折。
-  const single = client.foldNoConcerns([review(6, 11), { id: 7, at: 7, kind: 'recap', event: 'done' }])
+  const single = client.foldNoConcerns([review(6, 11)])
   assert.equal(single.groups.length, 0)
   assert.equal(single.folded.length, 0)
-})
-
-test('repeated identical review advice folds to the latest review', () => {
-  const { client } = loadClient()
-  const review = (seq, step, at, summary) => ({
-    id: seq, seq, kind: 'advisor', turn: 1, step, at, summary, provider: 'p', model: 'm', modelName: 'M', steps: 10, durationMs: 1000,
-  })
-  const items = [
-    review(4, 31, 4, '同一建议'),
-    review(3, 21, 3, '同一建议'),
-    review(2, 11, 2, '另一建议'),
-    review(1, 1, 1, '同一建议'),
-  ]
-  const folded = client.foldReviewAdvice(items)
-  assert.equal(folded.length, 3)
-  assert.equal(folded[0].step, 31)
-  assert.equal(folded[0].foldCount, 2)
-  assert.equal(folded[0].foldFirstStep, 21)
-  assert.equal(folded[0].foldLastStep, 31)
-  assert.equal(folded[1].summary, '另一建议')
-  assert.equal(folded[2].step, 1)
-  assert.equal('foldCount' in folded[2], false)
-
-  // 只有一条时清掉旧的折标记，避免切换筛选后还显示 ×N。
-  const stale = client.foldReviewAdvice([items[0]])
-  assert.equal('foldCount' in stale[0], false)
-
-  // 进度条目不打断同一建议的连续，也不会被删掉。
-  const withProgress = [
-    review(3, 31, 3, 'A'),
-    { id: 9, seq: 9, kind: 'progress', turn: 1, at: 9, summary: '进度' },
-    review(2, 21, 2, 'A'),
-  ]
-  const mixed = client.foldReviewAdvice(withProgress)
-  assert.equal(mixed.length, 2)
-  assert.equal(mixed[0].foldCount, 2)
-  assert.equal(mixed[1].kind, 'progress')
 })
 
 test('advisor status chip is registered on the composer tool row', () => {

@@ -76,7 +76,6 @@ test('DETAIL feature headings are stable (doc drift guard)', () => {
   // deliberately instead of silently splitting the docs.
   const expectedEn = [
     'Next-message prediction',
-    'The line above the input',
     'WDX Relief panel',
     'Reply style',
     'Action-first',
@@ -104,7 +103,7 @@ test('guide.md config table lists every active Config key from index.js', () => 
   const keys = new Set()
   // Keys whose JSDoc marks them as removed/legacy-only: they must NOT be in
   // the user-facing table, and the table must not document them as active.
-  const legacy = new Set(['today', 'writingStyle', 'baseStyle', 'modelLock', 'modelLockTag', 'recapModel', 'recapModelChain'])
+  const legacy = new Set(['today', 'writingStyle', 'baseStyle', 'modelLock', 'modelLockTag', 'recapModel', 'recapModelChain', 'recap', 'pendingTurns'])
   let depth = 0
   let line = ''
   let pendingComment = ''
@@ -170,42 +169,6 @@ test('guide.md config table enum values match the schema unions', () => {
     }
   }
   assert.deepEqual(missing, [], `guide.md config table rows omit schema enum values: ${missing.join('; ')}`)
-})
-
-test('guide.md recap switch count matches the schema boolean toggles', () => {
-  // The turn-line section quotes a switch count in prose ("N 个开关"). The
-  // schema is the source of truth: count the active recap* boolean toggles.
-  const schemaSrc = read('../index.js')
-  const start = schemaSrc.indexOf('export const Config = Schema.object({')
-  const block = schemaSrc.slice(start + 'export const Config = Schema.object('.length)
-  const toggles = new Set()
-  let depth = 0
-  let line = ''
-  let capturing = false
-  for (const ch of block) {
-    if (ch === '{' || ch === '(' || ch === '[') { depth += 1; continue }
-    if (ch === '}' || ch === ')' || ch === ']') { depth -= 1; if (depth === 0) break; continue }
-    if (depth !== 1) { line = ''; capturing = false; continue }
-    if (/[\w.]/.test(ch)) { line += ch; continue }
-    const key = line.trim()
-    if (ch === ':' && /^[A-Za-z][A-Za-z0-9]*$/.test(key)) {
-      capturing = /^recap(Progress|Jobs|Activity)?$/.test(key) || key === 'recap'
-      if (capturing) toggles.add(key)
-    }
-    if (ch === '\n') { line = ''; capturing = false }
-  }
-  // recapModel/recapModelChain are model selectors, not on/off toggles.
-  const switchCount = [...toggles].filter((k) => k !== 'recapModel' && k !== 'recapModelChain').length
-  assert.ok(switchCount >= 3, `schema parse found only ${switchCount} recap toggles`)
-
-  const guide = read('../docs/guide.md')
-  // Scope to the turn-line section so we don't match the tool-guard "两个开关".
-  const section = guide.slice(guide.indexOf('## 输入框上的一行'), guide.indexOf('## 旁问'))
-  const m = section.match(/([一二两三四五六七八九十])个开关/)
-  assert.ok(m, 'guide.md turn-line section must state the switch count as "N 个开关"')
-  const NUM = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
-  assert.equal(NUM[m[1]], switchCount,
-    `guide.md says ${m[1]} switches but the schema has ${switchCount} recap toggles: ${[...toggles].join(', ')}`)
 })
 
 // --- 3. install/dev commands vs package.json ------------------------------

@@ -1,7 +1,7 @@
 /**
- * 「日志」Tab 的数据源：摘要、进度、顾问审阅每次「触发/跳过/失败」都留一条。
+ * 「日志」Tab 的数据源：顾问审阅每次「触发/跳过/失败」都留一条。
  *
- * 为什么需要它：这三件事都在后台跑，界面上只看得到结果——摘要没出现、审阅没
+ * 为什么需要它：审阅在后台跑，界面上只看得到结果——审阅没
  * 出现，用户没法判断是「没触发」「触发了但没意见」「模型报错」，还是「选了顾问
  * 模型但下一步还没到审阅」。这里把决策点写成一条条带时间的短记录，面板里按会话
  * 列出；「还没到审阅步」这种每一步都一样、不带新信息的等待不写。
@@ -15,7 +15,7 @@
 export const DEFAULT_TRACE_LIMIT = 400
 export const MAX_TRACE_TEXT = 400
 
-const KINDS = ['recap', 'progress', 'advisor']
+const KINDS = ['advisor']
 const EVENTS = ['ready', 'start', 'done', 'skip', 'error']
 
 function shortText(value, max = MAX_TRACE_TEXT) {
@@ -40,7 +40,7 @@ export function createTrace({ limit, now = () => Date.now() } = {}) {
 
   function record(entry) {
     const source = entry !== null && typeof entry === 'object' ? entry : {}
-    const kind = KINDS.includes(source.kind) ? source.kind : 'recap'
+    const kind = KINDS.includes(source.kind) ? source.kind : 'advisor'
     const event = EVENTS.includes(source.event) ? source.event : 'done'
     const item = {
       id: nextId,

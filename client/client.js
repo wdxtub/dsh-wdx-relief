@@ -1,17 +1,14 @@
 /**
  * dsh-wdx-relief 网页客户端。
  *
- * 四块 UI：
- * 1. 右侧栏 WDX Relief 页面：默认「会话回顾」，另一个 Tab 是「旁问」。
+ * 三块 UI：
+ * 1. 右侧栏 WDX Relief 页面：默认「旁问」，另一个 Tab 是「日志」。
  * 2. `conversation.input.overlay`：在输入框里显示「下一句消息」灰字预测，
  *    Tab 填入（Codex 式），点击也可以填入。
- * 3. `conversation.input.dock` / `conversation.composer.dock`：输入框上方或下方的一行，
- *    逐轮显示「多久没收到回复」、这一轮的要求、后台任务与语义摘要；动作和思考
- *    由 DSH 正文区的过程行实时展示，这一行默认不复述。
- * 4. `plugins.bundle.config`：侧边栏「插件」里 dsh-wdx-relief 的配置页。
+ * 3. `plugins.bundle.config`：侧边栏「插件」里 dsh-wdx-relief 的配置页。
  *
- * 预测/回顾/今日/旁问都由 Host 侧对应路由生成；这里只负责触发、渲染和开关读写。
- * 回顾那一行是纯 UI：不写会话、不注入 prompt，也不进入模型上下文。
+ * 预测/回顾/旁问都由 Host 侧对应路由生成；这里只负责触发、渲染和开关读写。
+ * 回顾历史是纯 UI：不写会话、不注入 prompt，也不进入模型上下文。
  *
  * 约束：
  * - 工厂函数不产生模块级副作用；样式随组件挂载，卸载时由 React 移除。
@@ -39,9 +36,6 @@ window.__ModuleLoader__.load({
 
     var NS = 'wdx-relief'
     var RPC_PATH = '/api/wdx-relief/predict'
-    var RECAP_PATH = '/api/wdx-relief/recap'
-    var RECAPS_PATH = '/api/wdx-relief/recaps'
-    var PROGRESS_PATH = '/api/wdx-relief/progress'
     var BTW_PATH = '/api/wdx-relief/btw'
     var ADVISOR_PATH = '/api/wdx-relief/advisor'
     var TRACE_PATH = '/api/wdx-relief/trace'
@@ -91,66 +85,7 @@ window.__ModuleLoader__.load({
       '.wdxs-number{box-sizing:border-box;width:96px;height:34px;border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);outline:none;padding:0 10px;font:inherit;font-size:13px;line-height:20px}',
       '.wdxs-textInput{box-sizing:border-box;width:280px;max-width:100%;height:34px;border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);outline:none;padding:0 10px;font:inherit;font-size:13px;line-height:20px}',
       '.wdxs-number:focus-visible,.wdxs-textInput:focus-visible{border-color:var(--dsw-alias-state-business-primary)}',
-      '.wdxs-advNote{color:var(--dsw-alias-label-caption);margin:10px 0 0;font-size:12px;line-height:18px}',
       '.wdxs-fallback{border:0;padding:0;margin:0}',
-      '.wdxt-root{box-sizing:border-box;width:calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));max-width:calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));margin:0 auto;padding:0 var(--dsh-composer-dock-inset)}',
-      '.wdxt-root[data-placement="below"]{width:auto;max-width:none;flex:1 1 auto;min-width:0;padding:0}',
-      '.wdxt-row{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);min-height:28px;align-items:center;gap:6px;padding:4px 6px 4px 10px;font-size:12px;line-height:18px;display:flex;animation:wdxt-fade .18s ease-out;container-type:inline-size}',
-      '@keyframes wdxt-fade{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}',
-      '@media (prefers-reduced-motion:reduce){.wdxt-row,.wdxt-detail{animation:none}}',
-      '.wdxt-row[data-state="running"]{border-color:var(--dsw-alias-state-business-tertiary)}',
-      '.wdxt-row[data-state="stalled"]{border-color:var(--dsw-alias-state-warn-secondary)}',
-      '.wdxt-row[data-state="waiting"]{border-color:var(--dsw-alias-state-warn-secondary)}',
-      '.wdxt-seg{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}',
-      '.wdxt-progress{color:var(--dsw-alias-label-tertiary);flex:0 1 auto;min-width:0;font-variant-numeric:tabular-nums}',
-      '.wdxt-note{color:var(--dsw-alias-label-secondary);flex:0 1 auto;min-width:0}',
-      '.wdxt-stale{color:var(--dsw-alias-state-warn-label);flex:none;font-variant-numeric:tabular-nums}',
-      '.wdxt-meta{color:var(--dsw-alias-label-tertiary);flex:none;align-items:center;gap:3px;font-variant-numeric:tabular-nums;display:inline-flex}',
-      '.wdxt-metaTurn{color:var(--dsw-alias-label-caption)}',
-      '.wdxt-metaIcon{width:12px;height:12px;flex:none;opacity:.85}',
-      '.wdxt-activity{color:var(--dsw-alias-label-tertiary);flex:0 1 auto;max-width:46%}',
-      '.wdxt-reason{color:var(--dsw-alias-label-secondary);flex:0 1 auto;max-width:52%;min-width:0}',
-      '.wdxt-jobs{color:var(--dsw-alias-state-business-primary);flex:0 1 auto;max-width:52%}',
-      '.wdxt-summary{color:var(--dsw-alias-label-secondary);flex:1 1 auto;max-width:60%;min-width:0}',
-      '.wdxt-sep{color:var(--dsw-alias-border-l3);flex:none}',
-      '.wdxt-status{box-sizing:border-box;height:18px;border-radius:999px;flex:none;max-width:46%;align-items:center;gap:4px;padding:0 6px;font-size:11px;line-height:16px;display:inline-flex;border:.5px solid var(--dsw-alias-border-l2);white-space:nowrap}',
-      '.wdxt-statusLabel{min-width:0;overflow:hidden;text-overflow:ellipsis}',
-      '@container (max-width:560px){.wdxt-activity{display:none}.wdxt-reason{max-width:36%}.wdxt-jobs{max-width:36%}}',
-      '.wdxt-status[data-kind="running"]{color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-bg-base)}',
-      '.wdxt-status[data-kind="done"]{color:var(--dsw-alias-state-success-primary)}',
-      '.wdxt-status[data-kind="stalled"]{color:var(--dsw-alias-state-warn-label);border-color:var(--dsw-alias-state-warn-secondary);background:var(--dsw-alias-bg-base)}',
-      '.wdxt-status[data-kind="waiting"]{color:var(--dsw-alias-state-warn-label);border-color:var(--dsw-alias-state-warn-secondary);background:var(--dsw-alias-bg-base)}',
-      '.wdxt-status[data-kind="error"],.wdxt-status[data-kind="blocked"]{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-secondary);background:var(--dsw-alias-bg-base)}',
-      '.wdxt-status[data-kind="aborted"],.wdxt-status[data-kind="interrupted"],.wdxt-status[data-kind="forked"]{color:var(--dsw-alias-label-caption);background:var(--dsw-alias-bg-base)}',
-      '.wdxt-status[data-kind="maxTokens"]{color:var(--dsw-alias-state-warn-label);border-color:var(--dsw-alias-state-warn-secondary);background:var(--dsw-alias-bg-base)}',
-      '.wdxt-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none;animation:wdxt-pulse 1.4s ease-in-out infinite}',
-      // 只留色点的状态（运行中 / 完成）不需要胶囊的边框和底色，免得空出一块。
-      '.wdxt-status.wdxt-statusBare{border:0;background:transparent;padding:0;max-width:none}',
-      '.wdxt-dotStatic{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none;opacity:.8}',
-      '@keyframes wdxt-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}',
-      '@media (prefers-reduced-motion:reduce){.wdxt-dot{animation:none;opacity:1}}',
-      // 行尾三个图标键是同一组操作：同一个 20×18 命中区、同一个圆角与颜色，
-      // 只有「关闭」默认隐藏到悬停 / 聚焦再出现。
-      '.wdxt-open,.wdxt-expand,.wdxt-close{width:20px;height:18px;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:0;border-radius:var(--dsw-radius-sm);flex:none;place-items:center;padding:0;font:inherit;font-size:14px;line-height:1;display:grid}',
-      // 打开键贴到行尾：和展开键分开，读的时候顺手点它就跳到会话回顾。
-      '.wdxt-open{margin-left:auto}',
-      '.wdxt-open,.wdxt-expand{opacity:.7}',
-      '.wdxt-close{opacity:0}',
-      '@media (hover:hover){.wdxt-open:hover,.wdxt-expand:hover,.wdxt-close:hover{opacity:1;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}',
-      '.wdxt-open:focus-visible,.wdxt-expand:focus-visible,.wdxt-close:focus-visible{opacity:1;outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);outline-offset:1px}',
-      '.wdxt-row:hover .wdxt-expand,.wdxt-row:hover .wdxt-close,.wdxt-expand:focus-visible,.wdxt-close:focus-visible{opacity:1}',
-      // 展开时单行和详情块连成一张卡片：上半部去底圆角，详情块顶边不留缝。
-      '.wdxt-root[data-expanded="true"] .wdxt-row{border-bottom-left-radius:0;border-bottom-right-radius:0}',
-      // 操作键永远贴在右侧：展开后行里只剩短片段，auto margin 把这一组送到最右。
-      '.wdxt-actions{margin-left:auto;flex:none;align-items:center;gap:2px;display:flex}',
-      '.wdxt-detail{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l1);border-top:0;border-radius:0 0 var(--dsw-radius-md) var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);padding:6px 10px 8px;font-size:11px;line-height:16px;max-height:min(240px,40vh);overflow:auto;display:flex;flex-direction:column;gap:4px;animation:wdxt-fade .18s ease-out}',
-      '.wdxt-detailLine{margin:0;display:flex;gap:6px;min-width:0}',
-      '.wdxt-detailLabel{color:var(--dsw-alias-label-caption);flex:none}',
-      '.wdxt-detailText{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}',
-      '.wdxt-row:hover .wdxt-close,.wdxt-close:focus-visible{opacity:1}',
-      // 触屏没有 hover：让关闭键保持低透明度可见，否则用户看不到这个控件。
-      '@media (hover:none){.wdxt-close{opacity:.55}}',
-      '@media (hover:hover){.wdxt-close:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}',
       '.wdxa-pane{flex-direction:column;gap:8px;display:flex}',
       '.wdxa-meta{min-height:20px;align-items:center;gap:8px;display:flex}',
       '.wdxa-composer{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-module-platform);flex-direction:column;gap:4px;padding:8px 8px 6px;display:flex}',
@@ -191,62 +126,16 @@ window.__ModuleLoader__.load({
       '.wdxp-pane{min-width:0;flex-direction:column;gap:8px;display:flex}',
       '.wdxp-pane[hidden]{display:none}',
       '.wdxp-body{min-width:0}',
-      '.wdxp-rows{flex-direction:column;gap:8px;display:flex}',
-      '.wdxp-list{flex-direction:column;gap:4px;margin:0;padding:0;list-style:none;display:flex}',
-      '.wdxp-item{min-width:0;flex-direction:column;gap:2px;margin:0;padding:0;display:flex}',
       '.wdxp-row{box-sizing:border-box;width:100%;border:0;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);color:inherit;font:inherit;text-align:left;cursor:pointer;align-items:flex-start;gap:10px;padding:8px 10px;display:flex}',
       '@media (hover:hover){.wdxp-row:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
       '.wdxp-row:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);outline-offset:-1px}',
-      '.wdxp-rowText{overflow-wrap:anywhere;white-space:normal;flex:1;min-width:0;font-size:13px;line-height:19px}',
-      '.wdxp-rowTextClamp{-webkit-line-clamp:1;-webkit-box-orient:vertical;display:-webkit-box;overflow:hidden}',
-      '.wdxp-rowMetaCol{flex-direction:column;align-items:flex-end;flex:none;gap:0;display:flex}',
-      '.wdxp-rowTitle{color:var(--dsw-alias-label-primary);-webkit-line-clamp:2;-webkit-box-orient:vertical;text-align:left;overflow-wrap:anywhere;white-space:normal;flex:1;min-width:0;margin-bottom:2px;font-size:13px;line-height:18px;display:-webkit-box;overflow:hidden}',
-      '.wdxp-rowInterval{color:var(--dsw-alias-label-tertiary);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none;margin-top:1px;font-size:10px;line-height:11px}',
       '.wdxp-rowMeta{color:var(--dsw-alias-label-caption);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none;margin-top:2px;font-size:11px;line-height:15px}',
       '.wdxp-note{color:var(--dsw-alias-label-tertiary);align-items:center;gap:6px;margin:2px 0 0;font-size:12px;line-height:18px;display:flex}',
       '.wdxp-link{color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:0;padding:0;font:inherit;font-size:12px;line-height:18px;text-decoration:underline;align-self:flex-start;text-align:left}',
       '@media (hover:hover){.wdxp-link:hover{color:var(--dsw-alias-label-primary)}}',
-      '.wdxh-row{align-items:flex-start;flex:none}',
-      '.wdxh-toolbar{align-items:center;flex-wrap:wrap;gap:6px 8px;min-height:18px;display:flex}',
-      '.wdxh-refresh{color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:0;border-radius:var(--dsw-radius-sm);width:20px;height:20px;flex:none;place-items:center;margin-left:auto;padding:0;display:grid}',
-      '@media (hover:hover){.wdxh-refresh:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}',
-      '.wdxh-refresh:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);outline-offset:1px}',
-      '.wdxp-filters{align-items:center;flex-wrap:wrap;gap:4px;display:flex}',
-      '.wdxp-filter{box-sizing:border-box;height:22px;border-radius:999px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-tertiary);cursor:pointer;border:.5px solid transparent;align-items:center;gap:4px;padding:0 7px;font:inherit;font-size:11px;line-height:16px;display:inline-flex}',
-      '@media (hover:hover){.wdxp-filter:hover{color:var(--dsw-alias-label-primary)}}',
-      '.wdxp-filter:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);outline-offset:1px}',
-      '.wdxp-filterActive{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base)}',
-      '.wdxp-filterCount{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-caption);font-size:10px}',
-      '.wdxh-kind{color:var(--dsw-alias-label-caption);align-items:center;gap:5px;flex:none;margin-top:1.5px;font-size:10px;line-height:16px;display:inline-flex}',
-      '.wdxh-kindDot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}',
-      '.wdxh-kindDot[data-kind="progress"]{background:var(--dsw-alias-state-business-primary)}',
-      '.wdxh-kindDot[data-kind="summary"]{background:var(--dsw-alias-state-success-primary)}',
-      '.wdxh-kindDot[data-kind="local"]{background:var(--dsw-alias-state-warn-label)}',
-      '.wdxh-kindDot[data-kind="advisor"]{background:var(--dsw-alias-label-secondary)}',
-      '.wdxp-statusDot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}',
-      '.wdxp-groups{flex-direction:column;gap:6px;margin:0;padding:0;list-style:none;display:flex}',
-      '.wdxp-group{border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);min-width:0;overflow:hidden}',
-      '.wdxp-groupHead{box-sizing:border-box;width:100%;border:0;background:0 0;color:inherit;font:inherit;text-align:left;cursor:pointer;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:7px 9px;display:flex}',
-      '@media (hover:hover){.wdxp-groupHead:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
-      '.wdxp-groupHead:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);outline-offset:-1px}',
-      '.wdxp-groupTitle{color:var(--dsw-alias-label-primary);white-space:nowrap;text-overflow:ellipsis;flex:0 1 auto;min-width:0;font-size:12px;line-height:18px;font-weight:600;overflow:hidden}',
-      '.wdxp-groupCount{color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-base);border-radius:4px;flex:none;padding:0 5px;font-size:10px;line-height:16px;font-variant-numeric:tabular-nums}',
-      '.wdxp-groupPending{color:var(--dsw-alias-state-warn-label);align-items:center;gap:4px;flex:none;font-size:10px;line-height:16px;display:inline-flex}',
-      '.wdxp-groupTime{color:var(--dsw-alias-label-caption);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none;margin-left:auto;font-size:10px;line-height:16px}',
-      '.wdxp-groupCaret{color:var(--dsw-alias-label-caption);flex:none;font-size:10px;line-height:1}',
       '.wdxp-groupBody{border-top:.5px solid var(--dsw-alias-border-l3);padding:4px 6px 6px}',
-      '.wdxp-groupList{margin-top:2px}',
       '.wdxp-groupBody .wdxp-row{background:var(--dsw-alias-bg-base)}',
-      '.wdxh-note{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}',
       '.wdxp-groupBody .wdxp-rowMeta{color:var(--dsw-alias-label-caption);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none;margin-top:2px;font-size:11px;line-height:15px}',
-      '.wdxh-count{color:var(--dsw-alias-label-caption);font-size:11px;line-height:16px}',
-      '.wdxh-detail{border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);max-height:260px;flex-direction:column;gap:6px;margin-top:2px;padding:8px 10px;display:flex;overflow:auto}',
-      '.wdxh-line{color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;white-space:pre-wrap;margin:0;font-size:12px;line-height:18px}',
-      '.wdxh-adviceMeta{color:var(--dsw-alias-label-caption);font-size:11px}',
-      '.wdxh-label{color:var(--dsw-alias-label-caption);margin-right:4px;font-size:11px}',
-      '.wdxh-repeat{color:var(--dsw-alias-state-business-primary);font-variant-numeric:tabular-nums;flex:none;font-size:10px;line-height:16px}',
-      '.wdxp-skeleton{flex-direction:column;gap:2px;display:flex}',
-      '.wdxp-skeletonRow{height:38px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-skeleton)}',
       // 状态芯片：和模型选择器同一规格的 28px 触发器，跟在它左边，随时看得到顾问状态。
       '.wdxa-chip{box-sizing:border-box;height:28px;max-width:200px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;font-size:13px;line-height:20px;align-items:center;gap:4px;min-width:0;flex:none;padding:0 6px 0 8px;display:flex;text-align:left}',
       '@media (hover:hover){.wdxa-chip:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
@@ -299,8 +188,6 @@ window.__ModuleLoader__.load({
       '.wdxl-head{align-items:center;gap:6px;display:flex}',
       '.wdxl-kind{color:var(--dsw-alias-label-caption);flex:none;font-size:10px;line-height:16px}',
       '.wdxl-kind[data-kind="advisor"]{color:var(--dsw-alias-label-secondary)}',
-      '.wdxl-kind[data-kind="progress"]{color:var(--dsw-alias-state-business-primary)}',
-      '.wdxl-kind[data-kind="recap"]{color:var(--dsw-alias-state-success-primary)}',
       '.wdxl-badge{border-radius:999px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);flex:none;padding:0 6px;font-size:10px;line-height:16px}',
       '.wdxl-badge[data-event="error"]{color:var(--dsw-alias-state-error-primary)}',
       '.wdxl-badge[data-event="done"]{color:var(--dsw-alias-label-primary)}',
@@ -393,7 +280,7 @@ window.__ModuleLoader__.load({
       'settings.advisorReasoning.high': '高',
       'settings.advisorReasoning.xhigh': '很高',
       'settings.advisorReasoning.max': '最高',
-      'settings.advisor.note': '顾问模型只读当前对话快照，不调用任何工具。tool 模式的建议作为 advisor 工具结果回到主模型；proactive 模式的建议作为运行时上下文进入会话，并记录在「会话回顾」的审阅里。',
+      'settings.advisor.note': '顾问模型只读当前对话快照，不调用任何工具。tool 模式的建议作为 advisor 工具结果回到主模型；proactive 模式的建议作为运行时上下文进入会话，并在日志里留一条记录。',
       'settings.advisor.saveFirst': '先保存当前设置失败；请重试后再改顾问。',
       'settings.advisorModel.title': '顾问模型',
       'settings.advisorModel.description': '当前会话的顾问模型；输入框旁「顾问」芯片和这里是同一条会话的选择，选完立即生效，不用点保存',
@@ -436,24 +323,10 @@ window.__ModuleLoader__.load({
       'reply.custom.placeholder': '例如：先给结论；用中文解释术语；不要使用「首先/其次」。',
       'settings.title': '显示预测消息',
       'settings.description': '根据对话预测你接下来要发送的消息',
-      'settings.turnLine': '输入框上的一行',
-      'settings.turnLine.note': '这一行只是界面提示，不进入模型上下文；实时进度和活动流水本地生成，语义摘要打开时每轮调用一次便宜模型。',
-      'settings.recap.title': '语义摘要',
-      'settings.recap.description': '每轮用一次便宜模型，写一行「现在到哪」；模型失败时退回本地摘要',
-      'settings.recapProgress.title': '实时进度',
-      'settings.recapProgress.description': '一轮跑久了还没给你回复时，按设置的间隔（默认 10 分钟）在「会话回顾」里记一条进度；工具调用和思考不算回复',
-      'settings.recapStallSeconds.title': '进度记录间隔（秒）',
-      'settings.recapStallSeconds.description': '一轮运行中多久没给你回复后开始记进度，之后每隔这么久再记一条；默认 600 秒 = 10 分钟',
-      'settings.pendingTurns.title': '待跟进窗口（最近 N 轮）',
-      'settings.pendingTurns.description': '在「会话回顾」里把最近这么多轮的问题/下一步标成待跟进；默认 3',
-      'settings.recapActivity.title': '活动流水',
-      'settings.recapActivity.description': '正在读文件、跑命令、改代码；本地生成，零模型调用（默认关闭）',
-      'settings.recapJobs.title': '后台任务进度',
-      'settings.recapJobs.description': '本轮结束或停在等你回答、而后台任务还在跑时，读取它的最新输出并结合本轮上下文写成一条进度；没有新输出就不记（需开启「实时进度」）',
       'settings.advanced': '高级（一般不用改）',
       'settings.advancedHide': '收起高级设置',
       'settings.btwHint': '提示：右侧 WDX Relief 面板的「旁问」Tab 可以直接问当前模型，底部可以选旁问模型；问答不会进入主上下文。',
-      'settings.summary': '预测下一句，输入框上给一行实时进度；右侧面板按轮次看摘要、进度和待跟进，并可旁问且不污染上下文。',
+      'settings.summary': '预测下一句；右侧面板可以随手旁问，或在日志里排查顾问审阅，且不污染上下文。',
       'reply.group.toolRepair': '工具调用守卫',
       'settings.toolRepair.title': '工具调用泄漏守卫',
       'settings.toolRepair.description': '模型把工具调用写成正文、这一步没有工具卡却正常结束时，当场检测并在同一轮内纠正重发',
@@ -468,131 +341,18 @@ window.__ModuleLoader__.load({
       'settings.toolRepairDebugLog.title': '诊断日志',
       'settings.toolRepairDebugLog.description': '输出检测、拦截与修复过程日志（默认关闭）',
       'turn.pending': '还没回复',
-      'turn.dismiss': '本轮不再显示这一行',
-      'turn.expand': '展开完整内容',
-      'turn.collapse': '收起完整内容',
-      'turn.detailSummary': '摘要',
-      'turn.detailJobs': '后台任务',
-      'turn.detailActivity': '动作',
-      'turn.status.stalledFor': '无新输出 {duration}',
-      'turn.status.answer': '等你回答',
-      'turn.status.approval': '待批准',
-      'turn.status.approvalFor': '待批准 {tool}',
-      'turn.errorReason': '原因：{reason}',
-      'turn.status.done': '已完成',
-      'turn.status.aborted': '已取消',
-      'turn.status.error': '出错',
-      'turn.status.blocked': '已拦截',
-      'turn.status.interrupted': '已中断',
-      'turn.status.maxTokens': '输出上限',
-      'turn.status.forked': '已分叉',
-      'turn.took': '第 {turn} 轮 · 用时 {duration}',
-      'turn.repeat': '{label} ×{count}',
-      'turn.progressHint': '每 {duration} 在「会话回顾」记一条进度',
-      'turn.noteStale': '已 {duration}没更新',
-      'turn.noteStaleHint': '这条进度之后已 {duration} 没有新进度：页面不在前台时不写，回到前台后最迟等一个间隔补一条',
       'duration.seconds': '{s} 秒',
       'duration.minutes': '{m} 分 {s} 秒',
       'duration.minuteOnly': '{m} 分',
       'duration.hours': '{h} 小时 {m} 分',
       'duration.hoursOnly': '{h} 小时',
-      'turn.verb.read': '读取',
-      'turn.verb.write': '修改',
-      'turn.verb.command': '运行',
-      'turn.verb.search': '查找',
-      'turn.verb.web': '查网页',
-      'turn.verb.todo': '更新待办',
-      'turn.verb.delegate': '子任务',
-      'turn.verb.present': '整理交付',
-      'turn.verb.ask': '等你回答',
-      'turn.verb.skill': '加载技能',
-      'turn.verb.other': '调用',
       'settings.defaultTab.title': '默认 Tab',
-      'settings.defaultTab.description': '打开右侧 WDX Relief 面板时先显示哪个 Tab；默认「会话回顾」',
-      'settings.defaultTab.recaps': '会话回顾',
+      'settings.defaultTab.description': '打开右侧 WDX Relief 面板时先显示哪个 Tab；默认「旁问」',
       'settings.defaultTab.btw': '旁问',
       'settings.defaultTab.trace': '日志',
       'panel.title': 'WDX Relief',
-      'panel.guide': '按轮次看进度与摘要，也可以随手旁问',
-      'panel.open': '打开 WDX Relief：会话回顾 / 旁问',
-      'panel.refresh': '刷新',
-      'section.recaps': '会话回顾',
-      'panel.recapEmpty': '还没有生成过摘要或进度记录；聊过一轮，或一轮跑久了还没回复时就会出现',
-      'panel.recapEmptySummary': '还没有摘要；聊过一轮后会出现',
-      'panel.recapEmptyProgress': '还没有进度记录；一轮跑久了还没给你回复时会出现',
-      'panel.recapEmptyOff': '语义摘要和实时进度都已关闭；在插件设置里打开一个后才会记录',
-      'panel.recapNoSession': '先打开一个会话',
-      'panel.recapError': '回顾历史读取失败',
-      'panel.recapRouteMissing': '回顾历史路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH',
-      'panel.recapRetry': '重试',
-      'panel.recapCount': '共 {count} 条',
-      'panel.recapRequest': '要求',
-      'panel.recapReply': '回复',
-      'panel.recapQuestion': '待回答',
-      'panel.recapFilterSummary': '摘要',
-      'panel.recapFilterProgress': '进度',
-      'panel.recapTagSummary': '摘要',
-      'panel.recapTagLocal': '本地摘要',
-      'panel.recapTagProgress': '进度',
-      'panel.recapFilterReview': '审阅',
-      'panel.recapTagReview': '审阅',
-      'panel.recapGroupReview': '审阅 {count}',
-      'panel.recapReviewModel': '顾问模型',
-      'panel.recapReviewLines': '共 {count} 行',
-      'panel.recapReviewRepeat': '重复',
-      'panel.recapReviewRepeatDetail': '{count} 次 · 第 {first}–{last} 步',
-      'panel.recapReviewSteps': '距上次审阅',
-      'panel.recapReviewDuration': '用时',
-      'panel.recapReviewEmpty': '这个筛选下还没有审阅记录',
-      'panel.recapFilterEmpty': '这个筛选下还没有记录',
-      'panel.recapUnknownTurn': '更早的记录',
-      'panel.recapOrderDesc': '最新在前',
-      'panel.recapOrderAsc': '最早在前',
-      'panel.recapGroupProgress': '进度 {count}',
-      'panel.recapJobGroup': '后台任务 · {name}',
-      'panel.recapJobGroupGeneric': '后台任务',
-      'panel.recapGroupSummary': '摘要 {count}',
-      'panel.recapGroupSpan': '{time} · 用时 {duration}',
-      'panel.recapGroupJobTime': '{time} · 任务已运行 {duration}',
-      'panel.recapPending': '待跟进',
-      'panel.recapFilterPending': '待跟进',
-      'panel.recapPendingCount': '{count} 轮',
-      'panel.recapPendingCountOne': '{count} 轮',
-      'panel.recapPendingEmpty': '目前没有待跟进的轮次',
-      'panel.recapPendingRunning': '正在跑的这轮不标待跟进；已结束的轮次仍会保留',
-      'panel.recapPendingNoSummary': '语义摘要已关闭；待跟进标记来自摘要记录，打开摘要后才会出现',
-      'panel.recapPendingHint': '这一轮结束时留下了问题或下一步',
-      'progress.turn': '第 {turn} 轮',
-      'progress.turnLabel': '轮次',
-      'progress.quietLabel': '未回复',
-      'progress.elapsedLabel': '总耗时',
-      'progress.stepsLabel': '步数',
-      'progress.stepsCount': '{count} 步',
-      'progress.interval': '第 {from}–{to} 分',
-      'progress.intervalOne': '第 {minute} 分',
-      'progress.intervalShort': '{from}–{to} 分',
-      'progress.intervalOneShort': '{minute} 分',
-      'progress.intervalLabel': '时间窗',
-      'progress.doing': '在{actions}',
-      'progress.actions': '本段动作',
-      'progress.hostLabel': '来源',
-      'progress.hostSource': 'Host 补记（页面不在时）',
-      'progress.noOutput': '这段时间没有新输出',
-      'progress.activityOnly': '在推进，暂无新的说明',
-      'progress.command': '运行命令',
-      'progress.open': '在会话回顾里查看这一轮',
-      'progress.jobsRunning': '后台任务 {count} 个运行中',
-      'progress.jobsRunningOne': '后台任务运行中',
-      'progress.jobsStillRunning': '后台任务 {count} 个仍在运行',
-      'progress.jobsStillRunningOne': '后台任务仍在运行',
-      'progress.jobAbout': '关于「{goal}」：',
-      'progress.jobGeneric': '后台任务',
-      'progress.jobKindName': '{kind} 任务',
-      'progress.jobRunningLabel': '「{label}」还在运行',
-      'progress.jobElapsed': '已运行 {duration}',
-      'progress.jobNameElapsed': '「{name}」已运行 {duration}',
-      'progress.jobLastOutput': '最近输出：{line}',
-      'progress.jobNoOutput': '还没有输出',
+      'panel.guide': '随手旁问，或在日志里排查顾问审阅',
+      'panel.open': '打开 WDX Relief：旁问 / 日志',
       'section.btw': '旁问',
       'btw.placeholder': '问点什么…',
       'btw.ask': '问',
@@ -643,16 +403,15 @@ window.__ModuleLoader__.load({
       'btw.modelHint': '旁问使用的模型，不改变主会话',
       'btw.routeMissing': '旁问路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。',
       'section.trace': '日志',
-      'trace.hint': '摘要、进度、顾问审阅真正跑过什么，按时间记在这里',
-      'trace.empty': '还没有记录：摘要写完、进度记上、顾问审阅过之后会出现在这里',
-      'trace.offHint': '摘要、进度、顾问审阅都没在跑；打开其中一个之后才会有记录',
+      'trace.hint': '顾问审阅真正跑过什么，按时间记在这里',
+      'trace.empty': '还没有记录：顾问审阅过之后会出现在这里',
+      'trace.offHint': '顾问还没在跑；打开顾问之后才会有记录',
       'trace.loading': '正在读取…',
       'trace.routeMissing': '日志路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH。',
       'trace.noConcernsSummary': '连续 {count} 次没有意见（不写进会话）',
       'trace.statsCalls': '调用 {count} 次',
       'trace.statsErrors': '失败 {count}',
       'trace.statsMain': '主力模型',
-      'trace.statsSummary': '摘要/进度模型',
       'trace.statsAdvisor': '顾问模型',
       'trace.statsInput': '输入',
       'trace.statsOutput': '输出',
@@ -677,8 +436,6 @@ window.__ModuleLoader__.load({
       'trace.clear': '清空',
       'trace.cleared': '已清空 {count} 条记录',
       'trace.count': '共 {count} 条',
-      'trace.kind.recap': '摘要',
-      'trace.kind.progress': '进度',
       'trace.kind.advisor': '顾问',
       'trace.event.ready': '开始',
       'trace.event.done': '完成',
@@ -727,7 +484,7 @@ window.__ModuleLoader__.load({
       'settings.advisorReasoning.high': 'High',
       'settings.advisorReasoning.xhigh': 'Extra high',
       'settings.advisorReasoning.max': 'Max',
-      'settings.advisor.note': 'The advisor model reads the current conversation snapshot and calls no tools. In tool mode the advice returns as the advisor tool result; in proactive mode it enters the session as runtime context and appears under Reviews in Session review.',
+      'settings.advisor.note': 'The advisor model reads the current conversation snapshot and calls no tools. In tool mode the advice returns as the advisor tool result; in proactive mode it enters the session as runtime context and leaves a Log entry.',
       'settings.advisor.saveFirst': 'Saving the pending settings failed; retry before changing the advisor.',
       'settings.advisorModel.title': 'Advisor model',
       'settings.advisorModel.description': 'The advisor model for the current session; the Advisor chip beside the composer is the same per-session choice, applied immediately without saving.',
@@ -770,24 +527,10 @@ window.__ModuleLoader__.load({
       'reply.custom.placeholder': 'e.g. Lead with the conclusion; explain terms in one Chinese sentence; avoid "firstly/secondly".',
       'settings.title': 'Show predicted messages',
       'settings.description': 'Predict what you might send next based on the conversation',
-      'settings.turnLine': 'Line above the composer',
-      'settings.turnLine.note': 'This line is UI only and never enters the model context. Live progress and the activity stream are local; when semantic summaries are on, they make one cheap-model call per turn.',
-      'settings.recap.title': 'Semantic summary',
-      'settings.recap.description': 'Every turn, one cheap-model line describing where things stand; falls back to a local summary when the model fails',
-      'settings.recapProgress.title': 'Live progress',
-      'settings.recapProgress.description': 'When a turn runs long without replying to you, record a progress entry at the configured interval (default 10 minutes) in Session review; tool calls and reasoning do not count as a reply',
-      'settings.recapStallSeconds.title': 'Progress interval (seconds)',
-      'settings.recapStallSeconds.description': 'How long a running turn goes without a reply before the first progress entry, then one per interval; default 600 seconds = 10 minutes',
-      'settings.pendingTurns.title': 'Follow-up window (recent turns)',
-      'settings.pendingTurns.description': 'Mark questions / next steps from this many recent turns as Follow up in Session review; default 3',
-      'settings.recapActivity.title': 'Activity stream',
-      'settings.recapActivity.description': 'Reading files, running commands, editing code; local, no model call (off by default)',
-      'settings.recapJobs.title': 'Background job progress',
-      'settings.recapJobs.description': 'While a background job from this turn still runs after the turn ended or while you are answering, read its latest output and explain it in the turn context once per interval; nothing new means no entry (requires Realtime progress)',
       'settings.advanced': 'Advanced (rarely needed)',
       'settings.advancedHide': 'Hide advanced settings',
       'settings.btwHint': 'Tip: the Aside tab in the WDX Relief panel asks the current model; pick a model at the bottom. The exchange never enters the model context.',
-      'settings.summary': 'Predict the next message, keep a live progress line above the composer, and use the right panel for per-turn summaries, progress and follow-ups, and side questions that stay out of context.',
+      'settings.summary': 'Predict the next message; the right panel asks aside and traces advisor reviews without polluting the model context.',
       'reply.group.toolRepair': 'Tool-call guard',
       'settings.toolRepair.title': 'Tool-call leak guard',
       'settings.toolRepair.description': 'When a tool call is written as text, produces no tool card, yet the turn closes normally: detect it and inject a correction in the same turn',
@@ -802,131 +545,18 @@ window.__ModuleLoader__.load({
       'settings.toolRepairDebugLog.title': 'Diagnostic log',
       'settings.toolRepairDebugLog.description': 'Log detection, denials and repairs (off by default)',
       'turn.pending': 'no reply yet',
-      'turn.dismiss': 'Hide this line for this turn',
-      'turn.expand': 'Show the full text',
-      'turn.collapse': 'Collapse the full text',
-      'turn.detailSummary': 'Recap',
-      'turn.detailJobs': 'Background jobs',
-      'turn.detailActivity': 'Actions',
-      'turn.status.stalledFor': 'No output for {duration}',
-      'turn.status.answer': 'Waiting for you',
-      'turn.status.approval': 'Waiting for approval',
-      'turn.status.approvalFor': 'Approval: {tool}',
-      'turn.errorReason': 'reason: {reason}',
-      'turn.status.done': 'Done',
-      'turn.status.aborted': 'Cancelled',
-      'turn.status.error': 'Failed',
-      'turn.status.blocked': 'Blocked',
-      'turn.status.interrupted': 'Interrupted',
-      'turn.status.maxTokens': 'Token limit',
-      'turn.status.forked': 'Forked',
-      'turn.took': 'Turn {turn} · {duration}',
-      'turn.repeat': '{label} ×{count}',
-      'turn.progressHint': 'One progress entry every {duration} in Session review',
-      'turn.noteStale': 'no update for {duration}',
-      'turn.noteStaleHint': 'No new progress for {duration} since this entry: entries are only written while the page is in the foreground; a catch-up lands within one interval of coming back',
       'duration.seconds': '{s}s',
       'duration.minutes': '{m}m {s}s',
       'duration.minuteOnly': '{m}m',
       'duration.hours': '{h}h {m}m',
       'duration.hoursOnly': '{h}h',
-      'turn.verb.read': 'Read',
-      'turn.verb.write': 'Edit',
-      'turn.verb.command': 'Run',
-      'turn.verb.search': 'Find',
-      'turn.verb.web': 'Fetch',
-      'turn.verb.todo': 'Update todos',
-      'turn.verb.delegate': 'Delegate',
-      'turn.verb.present': 'Prepare deliverable',
-      'turn.verb.ask': 'Waiting on you',
-      'turn.verb.skill': 'Load skill',
-      'turn.verb.other': 'Call',
       'settings.defaultTab.title': 'Default tab',
-      'settings.defaultTab.description': 'Which tab the WDX Relief panel shows first; Session review by default',
-      'settings.defaultTab.recaps': 'Session review',
+      'settings.defaultTab.description': 'Which tab the WDX Relief panel shows first; Aside by default',
       'settings.defaultTab.btw': 'Aside',
       'settings.defaultTab.trace': 'Log',
       'panel.title': 'WDX Relief',
-      'panel.guide': 'Review per-turn progress and recaps, and ask aside',
-      'panel.open': 'Open WDX Relief: session review / aside',
-      'panel.refresh': 'Refresh',
-      'section.recaps': 'Recaps',
-      'panel.recapEmpty': 'No summary or progress yet; one appears after the first turn, or when a turn runs long without replying',
-      'panel.recapEmptySummary': 'No summaries yet; one appears after a turn',
-      'panel.recapEmptyProgress': 'No progress yet; entries appear when a turn runs long without replying',
-      'panel.recapEmptyOff': 'Semantic summaries and live progress are both off; turn on either in the plugin settings to record',
-      'panel.recapNoSession': 'Open a session first',
-      'panel.recapError': 'Could not read recap history',
-      'panel.recapRouteMissing': 'The recap history route is not loaded yet: the Host plugin lacks this code; save any setting to reload the plugin — no restart needed',
-      'panel.recapRetry': 'Retry',
-      'panel.recapCount': '{count} entries',
-      'panel.recapRequest': 'Asked',
-      'panel.recapReply': 'Replied',
-      'panel.recapQuestion': 'Waiting on',
-      'panel.recapFilterSummary': 'Summaries',
-      'panel.recapFilterProgress': 'Progress',
-      'panel.recapTagSummary': 'Summary',
-      'panel.recapTagLocal': 'Local summary',
-      'panel.recapTagProgress': 'Progress',
-      'panel.recapFilterReview': 'Reviews',
-      'panel.recapTagReview': 'Review',
-      'panel.recapGroupReview': 'Reviews {count}',
-      'panel.recapReviewModel': 'Advisor model',
-      'panel.recapReviewLines': '{count} lines',
-      'panel.recapReviewRepeat': 'Repeated',
-      'panel.recapReviewRepeatDetail': '{count} times · steps {first}–{last}',
-      'panel.recapReviewSteps': 'Steps since review',
-      'panel.recapReviewDuration': 'Took',
-      'panel.recapReviewEmpty': 'No reviews under this filter',
-      'panel.recapFilterEmpty': 'No entries under this filter',
-      'panel.recapUnknownTurn': 'Earlier entries',
-      'panel.recapOrderDesc': 'Newest first',
-      'panel.recapOrderAsc': 'Oldest first',
-      'panel.recapGroupProgress': 'Progress {count}',
-      'panel.recapJobGroup': 'Background job · {name}',
-      'panel.recapJobGroupGeneric': 'Background job',
-      'panel.recapGroupSummary': 'Summaries {count}',
-      'panel.recapGroupSpan': '{time} · {duration}',
-      'panel.recapGroupJobTime': '{time} · job running {duration}',
-      'panel.recapPending': 'Follow up',
-      'panel.recapFilterPending': 'Follow up',
-      'panel.recapPendingCount': '{count} turns',
-      'panel.recapPendingCountOne': '{count} turn',
-      'panel.recapPendingEmpty': 'No turn needs a follow-up',
-      'panel.recapPendingRunning': 'The running turn is not marked; finished turns keep their markers',
-      'panel.recapPendingNoSummary': 'Semantic summaries are off; follow-ups come from summary entries, so none can be marked',
-      'panel.recapPendingHint': 'This turn ended with a question or a next step',
-      'progress.turn': 'Turn {turn}',
-      'progress.turnLabel': 'Turn',
-      'progress.quietLabel': 'No reply yet',
-      'progress.elapsedLabel': 'Elapsed',
-      'progress.stepsLabel': 'Steps',
-      'progress.stepsCount': '{count} steps',
-      'progress.interval': 'min {from}–{to}',
-      'progress.intervalOne': 'min {minute}',
-      'progress.intervalShort': '{from}–{to} min',
-      'progress.intervalOneShort': '{minute} min',
-      'progress.intervalLabel': 'Window',
-      'progress.doing': 'Working on {actions}',
-      'progress.actions': 'Actions',
-      'progress.hostLabel': 'Source',
-      'progress.hostSource': 'Host fallback (page was away)',
-      'progress.noOutput': 'No new output in this window',
-      'progress.activityOnly': 'Progressing, no new explanation yet',
-      'progress.command': 'Run command',
-      'progress.open': 'Open this turn in Session review',
-      'progress.jobsRunning': '{count} background jobs running',
-      'progress.jobsRunningOne': 'Background job running',
-      'progress.jobsStillRunning': '{count} background jobs still running',
-      'progress.jobsStillRunningOne': 'Background job still running',
-      'progress.jobAbout': 'For "{goal}": ',
-      'progress.jobGeneric': 'background job',
-      'progress.jobKindName': '{kind} job',
-      'progress.jobRunningLabel': '{label} is still running',
-      'progress.jobElapsed': 'running {duration}',
-      'progress.jobNameElapsed': '"{name}" running for {duration}',
-      'progress.jobLastOutput': 'Latest output: {line}',
-      'progress.jobNoOutput': 'no output yet',
+      'panel.guide': 'Ask aside, or check advisor reviews in the log',
+      'panel.open': 'Open WDX Relief: aside / log',
       'section.btw': 'Aside',
       'btw.placeholder': 'Ask anything…',
       'btw.ask': 'Ask',
@@ -977,16 +607,15 @@ window.__ModuleLoader__.load({
       'btw.modelHint': 'Model for this aside; it does not change the main session',
       'btw.routeMissing': 'The aside route is not loaded yet: the Host plugin lacks this code; save any setting to reload the plugin — no restart needed.',
       'section.trace': 'Log',
-      'trace.hint': 'What recaps, progress and advisor reviews actually did, in time order',
-      'trace.empty': 'Nothing yet; entries appear once a recap is written, progress is recorded or the advisor reviews',
-      'trace.offHint': 'Recaps, progress and the advisor are all idle; turn one on to collect entries',
+      'trace.hint': 'What advisor reviews actually did, in time order',
+      'trace.empty': 'Nothing yet; entries appear once the advisor reviews',
+      'trace.offHint': 'The advisor is idle; turn it on to collect entries',
       'trace.loading': 'Reading…',
       'trace.routeMissing': 'The log route is not loaded yet: the Host plugin lacks this code; save any setting to reload the plugin — no restart needed.',
       'trace.noConcernsSummary': '{count} reviews in a row found no concerns (not written to the session)',
       'trace.statsCalls': '{count} calls',
       'trace.statsErrors': '{count} failed',
       'trace.statsMain': 'Main model',
-      'trace.statsSummary': 'Summary/progress model',
       'trace.statsAdvisor': 'Advisor model',
       'trace.statsInput': 'Input',
       'trace.statsOutput': 'Output',
@@ -1011,8 +640,6 @@ window.__ModuleLoader__.load({
       'trace.clear': 'Clear',
       'trace.cleared': 'Cleared {count} entries',
       'trace.count': '{count} entries',
-      'trace.kind.recap': 'Recap',
-      'trace.kind.progress': 'Progress',
       'trace.kind.advisor': 'Advisor',
       'trace.event.ready': 'Start',
       'trace.event.done': 'Done',
@@ -1087,31 +714,6 @@ window.__ModuleLoader__.load({
       return typeof value === 'string' && value !== '' ? value : null
     }
 
-    /** 一次回顾 RPC；空会话或失败都返回 null，调用方不显示任何东西。 */
-    async function requestRecap(sessionId, turn, signal) {
-      var response = await fetch(RECAP_PATH, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: sessionId, turn: Number.isInteger(turn) ? turn : undefined }),
-        signal: signal,
-      })
-      var body
-      try {
-        body = await response.json()
-      } catch (error) {
-        return null
-      }
-      if (!body || body.ok !== true) return null
-      var value = body.data && body.data.recap
-      if (!value || typeof value !== 'object') return null
-      return value
-    }
-
-    /**
-     * 摘要/进度模型目录与解析结果（设置页透明化用）。
-     * 失败抛错，由调用方展示为一行提示。
-     */
     /**
      * 解析 Host 路由的 JSON 响应。
      * Host 侧插件代码没重载时，路由不存在，Web 服务器会回 404 纯文本 "not found"；
@@ -1281,116 +883,6 @@ window.__ModuleLoader__.load({
       var answer = body.data && body.data.answer
       if (typeof answer !== 'string' || answer === '') return { error: true, message: tr(t, 'btw.errorNoAnswer', '模型没有返回可用的回答。') }
       return { answer: answer }
-    }
-
-    /** 某个会话生成过的 recap 历史；失败返回 error，调用方决定怎么显示。 */
-    async function requestRecapHistory(sessionId, signal) {
-      var response
-      try {
-        response = await fetch(RECAPS_PATH, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId: sessionId }),
-          signal: signal,
-        })
-      } catch (error) {
-        return { error: true }
-      }
-      var text = ''
-      if (response.status === 404) return { error: true, code: 'route-missing' }
-      try {
-        text = await response.text()
-      } catch (error) {
-        return { error: true }
-      }
-      var body = null
-      try {
-        body = text === '' ? null : JSON.parse(text)
-      } catch (error) {
-        return { error: true }
-      }
-      if (!body || body.ok !== true) return { error: true }
-      var items = body.data && Array.isArray(body.data.items) ? body.data.items : []
-      return {
-        items: items.filter(function (item) {
-          return item && typeof item.summary === 'string' && item.summary !== ''
-        }),
-      }
-    }
-
-
-    /** 追加一条运行中的进度快照；失败静默，不打扰主任务。 */
-    async function requestProgress(sessionId, entry, signal) {
-      try {
-        var response = await fetch(PROGRESS_PATH, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId: sessionId, entry: entry }),
-          signal: signal,
-        })
-        var payload = null
-        try { payload = await response.json() } catch (error) { /* non-JSON route */ }
-        // 路由缺失/未加载时可能返回 404 HTML；不能当成写成功。
-        if (!response.ok || !payload || payload.ok !== true) {
-          if (typeof console !== 'undefined' && console.warn) console.warn('[wdx-relief] progress was not recorded', response.status)
-          return false
-        }
-        // 重复条目（同一档已有）是成功处理，不该每 30 秒重试；只有历史写盘失败才重试。
-        if (payload.data && payload.data.reason === 'write-failed') return false
-        return true
-      } catch (error) {
-        // 断网、超时或路由未加载都按「这条没记上」处理。
-        return false
-      }
-    }
-
-    function formatRecapTime(at) {
-      var date = new Date(at)
-      if (isNaN(date.getTime())) return ''
-      var pad = function (value) { return (value < 10 ? '0' : '') + value }
-      var clock = pad(date.getHours()) + ':' + pad(date.getMinutes())
-      var now = new Date()
-      if (date.toDateString() === now.toDateString()) return clock
-      return (date.getMonth() + 1) + '/' + date.getDate() + ' ' + clock
-    }
-
-    /**
-     * 进度条目覆盖的累计时间窗：「第 1–20 分」。旧记录没有 windowMs 时返回空。
-     * style 传 'short' 时去掉前缀，给列表右侧的小字用（完整说法留给展开详情）。
-     */
-    function progressIntervalText(item, t, style) {
-      var short = style === 'short'
-      var bucket = Number(item && item.bucket)
-      var windowMs = Number(item && item.windowMs)
-      var turnStartedAt = Number(item && item.turnStartedAt)
-      var windowFromMs = Number(item && item.windowFromMs)
-      var windowToMs = Number(item && item.windowToMs)
-
-      var from = 0
-      var to = 0
-      var anchor = Number(item && item.anchor)
-      if (turnStartedAt > 0 && windowFromMs >= turnStartedAt && windowToMs > windowFromMs) {
-        // 时间窗落在本轮里的哪几分钟；中途回复过或跳档时也准确。
-        from = Math.max(1, Math.floor((windowFromMs - turnStartedAt) / 60000) + 1)
-        to = Math.max(from, Math.ceil((windowToMs - turnStartedAt) / 60000))
-        // 从本轮开始就一直没回复：第 2 条按累计口径显示「1–20 分」。
-        if (anchor === turnStartedAt) from = 1
-      } else if (isFinite(windowMs) && windowMs >= 1000 && isFinite(bucket) && bucket >= 1) {
-        var span = Math.max(1, Math.round(windowMs / 60000))
-        from = 1
-        to = bucket * span
-      }
-      if (to < 1) return ''
-      if (from === to) {
-        return short
-          ? trf(t, 'progress.intervalOneShort', { minute: to }, to + ' 分')
-          : trf(t, 'progress.intervalOne', { minute: to }, '第 ' + to + ' 分')
-      }
-      return short
-        ? trf(t, 'progress.intervalShort', { from: from, to: to }, from + '–' + to + ' 分')
-        : trf(t, 'progress.interval', { from: from, to: to }, '第 ' + from + '–' + to + ' 分')
     }
 
     // ---------------------------------------------------------- prediction
@@ -1627,19 +1119,6 @@ window.__ModuleLoader__.load({
           : null)
     }
 
-    // ------------------------------------------------------- turn line
-
-    /**
-     * 输入框上方（或下方）的一行：把「这一轮在做什么」压成一句。
-     *
-     * 两种语义各自独立开关：
-     * - activity：活动流水，读文件 / 跑命令 / 改代码，本地零成本；
-     * - summary：语义摘要，走 Host 的便宜模型链，不进入模型上下文。
-     *
-     * 前者只读会话事件；后者由 `POST /api/wdx-relief/recap` 生成。
-     * 这一行永远不写回会话，也不进入下一次模型请求。
-     */
-
     var TOOL_VERBS = {
       read: 'read',
       read_file: 'read',
@@ -1748,338 +1227,9 @@ window.__ModuleLoader__.load({
       return { verb: verb, target: target }
     }
 
-    function toolLabel(tool, t) {
-      if (!tool) return ''
-      // 命令的目标就是脚本参数，活动和进度都只保留「运行命令」。
-      if (tool.verb === 'command') return tr(t, 'progress.command', '运行命令')
-      var verb = tr(t, 'turn.verb.' + tool.verb, tool.verb === 'other' ? '调用' : tool.verb)
-      return tool.target ? verb + ' ' + tool.target : verb
-    }
-
-    function reasoningFromContent(content) {
-      if (!Array.isArray(content)) return ''
-      var text = ''
-      for (var index = 0; index < content.length; index += 1) {
-        var block = content[index]
-        if (!block || typeof block !== 'object') continue
-        if (block.type === 'reasoning' || block.kind === 'reasoning') {
-          text += String(block.text || '')
-        }
-      }
-      return text
-    }
-
-    /**
-     * 消息里有没有「给用户看的正文」。reasoning 和 tool-call 不算：
-     * 它们只出现在过程里，用户并没有因此收到一句回复。
-     */
-    function hasReplyText(message) {
-      var content = message && message.content
-      if (!Array.isArray(content)) return false
-      for (var index = 0; index < content.length; index += 1) {
-        var block = content[index]
-        if (!block || block.type !== 'text') continue
-        if (typeof block.text === 'string' && block.text.trim() !== '') return true
-      }
-      return false
-    }
-
-    function cleanReasoning(text) {
-      var value = String(text || '')
-      if (value.charAt(0) === '<') {
-        var end = value.indexOf('</signature>')
-        if (end !== -1) value = value.slice(end + 12)
-        else if (value.indexOf('<signature>') === 0) return ''
-      }
-      return value
-    }
-
-    /** 折叠预览取「最后一个完整段落的第一行」，避免每来一个字就跳。 */
-    function latestReasoningLine(text) {
-      var value = cleanReasoning(text)
-      if (value.trim() === '') return ''
-      var paragraphs = value.split(/\r?\n(?:[\t ]*\r?\n)+/u)
-      var latest = paragraphs[paragraphs.length - 1]
-      var line = latest.split(/\r?\n/u)[0] || ''
-      if (line.trim() === '') line = paragraphs[0].split(/\r?\n/u)[0] || ''
-      return clipText(line.replace(/^[-*+>#\s]+/u, '').replace(/[*_`~]/g, ''), 56)
-    }
-
     function eventTurn(event) {
       var data = objectOf(event && event.data)
       return typeof data.turn === 'number' ? data.turn : 0
-    }
-
-    /**
-     * `ask_user_question` 的参数里要展示给用户的那句问题。
-     * 兼容单问（question）和批量（questions[0].question）两种形状。
-     */
-    function askQuestionOf(rawArguments) {
-      var args = parseArguments(rawArguments)
-      if (typeof args.question === 'string' && args.question.trim() !== '') return clipText(args.question, 120)
-      var questions = Array.isArray(args.questions) ? args.questions : []
-      for (var index = 0; index < questions.length; index += 1) {
-        var item = objectOf(questions[index])
-        if (typeof item.question === 'string' && item.question.trim() !== '') return clipText(item.question, 120)
-      }
-      return ''
-    }
-
-    /** 一条消息是不是「用户回答提问」的回执；这类回执代表用户已经答了，等待结束。 */
-    function isQuestionReply(message) {
-      var source = message && message.source
-      return Boolean(source && typeof source === 'object' && source.kind === 'user-question-reply')
-    }
-
-    /** turn/end 的 reason 归一成界面状态；未知或旧格式按正常结束处理。 */
-    function turnStatusOfReason(reason) {
-      var kind = reason && typeof reason.kind === 'string' ? reason.kind : ''
-      if (kind === 'completed' || kind === 'stop' || kind === '') return 'done'
-      if (kind === 'aborted' || kind === 'legacy') return 'aborted'
-      if (kind === 'error') return 'error'
-      if (kind === 'blocked') return 'blocked'
-      if (kind === 'max-tokens') return 'maxTokens'
-      if (kind === 'interrupted') return 'interrupted'
-      if (kind === 'forked') return 'forked'
-      return 'done'
-    }
-
-    /** 结束态的状态词；正常运行中的徽标只留状态点，不再给动作词。 */
-    /**
-     * 结束态的用时压成 mm:ss（超过一小时才带小时位）：`8:40`、`1:05:30`。
-     * 完整说法（第 2 轮 · 用时 8 分 40 秒）只留在 title / 无障碍标签里。
-     */
-    function compactDuration(ms) {
-      var total = Math.max(0, Math.round((Number(ms) || 0) / 1000))
-      var hours = Math.floor(total / 3600)
-      var minutes = Math.floor((total % 3600) / 60)
-      var seconds = total % 60
-      var pad = function (value) { return value < 10 ? '0' + value : String(value) }
-      if (hours > 0) return hours + ':' + pad(minutes) + ':' + pad(seconds)
-      return minutes + ':' + pad(seconds)
-    }
-
-    /** 结束态那一小簇：`#2 · ◷ 8:40`。轮次和用时都用小号，把宽度留给摘要。 */
-    function metaSegmentNode(segment) {
-      return h('span', {
-        key: 'meta',
-        className: 'wdxt-seg wdxt-meta',
-        title: segment.title,
-        'aria-label': segment.title,
-      }, [
-        h('span', { key: 'turn', className: 'wdxt-metaTurn' }, '#' + String(segment.turn)),
-        h('span', { key: 'dot', className: 'wdxt-sep' }, '·'),
-        h('svg', {
-          key: 'clock',
-          className: 'wdxt-metaIcon',
-          width: 12,
-          height: 12,
-          viewBox: '0 0 16 16',
-          fill: 'none',
-          'aria-hidden': 'true',
-          focusable: 'false',
-        }, [
-          h('circle', { key: 'dial', cx: 8, cy: 8, r: 5.7, stroke: 'currentColor', strokeWidth: 1.4 }),
-          h('path', { key: 'hand', d: 'M8 4.6v3.7l2.4 1.4', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
-        ]),
-        h('span', { key: 'took' }, segment.text),
-      ])
-    }
-
-    function turnStatusLabel(status, t) {
-      if (status === 'done') return tr(t, 'turn.status.done', '已完成')
-      if (status === 'aborted') return tr(t, 'turn.status.aborted', '已取消')
-      if (status === 'error') return tr(t, 'turn.status.error', '出错')
-      if (status === 'blocked') return tr(t, 'turn.status.blocked', '已拦截')
-      if (status === 'interrupted') return tr(t, 'turn.status.interrupted', '已中断')
-      if (status === 'maxTokens') return tr(t, 'turn.status.maxTokens', '输出上限')
-      if (status === 'forked') return tr(t, 'turn.status.forked', '已分叉')
-      return tr(t, 'turn.status.done', '已完成')
-    }
-
-    /**
-     * 从事件窗口里推导当前这一轮。
-     * @param {Array<object>} entries - `binding.eventSource.getSnapshot().entries`
-     * @param {number} now - 当前时间，用来在运行中累计耗时
-     * @param {{ running?: boolean }} [options]
-     * @returns {{ turn: number, running: boolean, startedAt: number, elapsedMs: number, lastEventAt: number, silenceMs: number, lastReplyAt: number, quietMs: number, endedAt: number, endReason: object|null, status: string, steps: number, actions: Array<object>, tool: object|null, reasoning: string, phase: string, awaiting: string, askQuestion: string, approvalTool: string }}
-     *
-     * 两个「静默」不是一回事：
-     * - `silenceMs`：距最后一个事件多久，用来判断真的卡住了（无新输出）；
-     * - `quietMs`：距最后一次给用户的正文回复多久，用来判断「跑很久了还没回话」。
-     *   工具调用、思考、步骤事件都会刷新 `silenceMs`，但不会刷新 `quietMs`。
-     */
-    function deriveTurnView(entries, now, options) {
-      var list = Array.isArray(entries) ? entries : []
-      var anchor = -1
-      var turn = 0
-      var turnStartKnown = false
-      for (var index = list.length - 1; index >= 0; index -= 1) {
-        var candidate = eventOf(list[index])
-        if (candidate && candidate.type === 'turn/start') {
-          turn = eventTurn(candidate)
-          anchor = index
-          turnStartKnown = true
-          break
-        }
-      }
-      if (anchor === -1) {
-        for (var fallbackIndex = list.length - 1; fallbackIndex >= 0; fallbackIndex -= 1) {
-          var fallbackEvent = eventOf(list[fallbackIndex])
-          var fallbackTurn = eventTurn(fallbackEvent)
-          if (fallbackTurn > 0) {
-            turn = fallbackTurn
-            anchor = fallbackIndex
-            break
-          }
-        }
-        if (anchor === -1) {
-          return { turn: 0, running: false, startedAt: 0, elapsedMs: 0, lastEventAt: 0, silenceMs: 0, lastReplyAt: 0, quietMs: 0, endedAt: 0, endReason: null, status: 'idle', steps: 0, actions: [], tool: null, reasoning: '', phase: 'idle', awaiting: '', askQuestion: '', approvalTool: '', turnStartKnown: false }
-        }
-        while (anchor > 0 && eventTurn(eventOf(list[anchor - 1])) === turn) anchor -= 1
-      }
-
-      var first = eventOf(list[anchor]) || {}
-      var startedAt = typeof first.time === 'number' ? first.time : (typeof now === 'number' ? now : Date.now())
-      var lastTime = startedAt
-      var lastReplyAt = startedAt
-      var endedAt = 0
-      var endReason = null
-      var steps = 0
-      var actions = []
-      var tool = null
-      var reasoning = ''
-      var phase = 'thinking'
-      // 等待用户：提问工具还没回结果就是等你回答；审批事件还在等就是等批准。
-      // 这两段时间没有任何模型活动，进度记录要静默。
-      var openAskId = ''
-      var askQuestion = ''
-      var pendingApproval = false
-      var approvalTool = ''
-
-      for (var cursor = anchor; cursor < list.length; cursor += 1) {
-        var event = eventOf(list[cursor])
-        if (!event) continue
-        var candidateTurn = eventTurn(event)
-        if (candidateTurn !== 0 && candidateTurn !== turn) {
-          if (candidateTurn > turn) break
-          continue
-        }
-        var data = objectOf(event.data)
-        if (typeof event.time === 'number') lastTime = event.time
-
-        if (event.type === 'step/start') {
-          steps += 1
-          phase = 'thinking'
-          reasoning = ''
-        } else if (event.type === 'tool/call') {
-          var described = describeToolCall(data.name, data.arguments)
-          tool = { callId: data.callId, verb: described.verb, target: described.target, done: false, time: event.time }
-          actions.push(tool)
-          reasoning = ''
-          phase = 'tool'
-          if (described.verb === 'ask' || String(data.name || '') === 'ask_user_question') {
-            openAskId = typeof data.callId === 'string' ? data.callId : ''
-            askQuestion = askQuestionOf(data.arguments)
-          }
-        } else if (event.type === 'tool/result') {
-          var source = objectOf(objectOf(data.message).source)
-          var resultId = source.callId
-          if (typeof resultId === 'string') {
-            if (resultId === openAskId) {
-              openAskId = ''
-              askQuestion = ''
-            }
-            for (var actionIndex = 0; actionIndex < actions.length; actionIndex += 1) {
-              if (actions[actionIndex].callId === resultId) actions[actionIndex].done = true
-            }
-            if (tool !== null && resultId === tool.callId) phase = 'tool-done'
-          } else if (tool !== null) {
-            // 结果里没带 callId（旧格式）时，只要当前工具就是提问，也当作回答已到。
-            if (tool.verb === 'ask') {
-              openAskId = ''
-              askQuestion = ''
-            }
-            tool.done = true
-            phase = 'tool-done'
-          }
-        } else if (event.type === 'approval/asked') {
-          pendingApproval = true
-          // 待批准时最想知道的一句话是「批准什么」，事件里只有工具名。
-          approvalTool = typeof data.toolName === 'string' ? clipText(data.toolName, 24) : ''
-        } else if (event.type === 'approval/decided') {
-          pendingApproval = false
-          approvalTool = ''
-        } else if (event.type === 'assistant/live-chunk') {
-          var chunk = objectOf(data.chunk)
-          if (chunk.type === 'reasoning-delta') {
-            reasoning += String(chunk.text || '')
-            phase = 'reasoning'
-          } else if (chunk.type === 'text-delta') {
-            if (typeof chunk.text === 'string' && chunk.text.trim() !== '' && typeof event.time === 'number') lastReplyAt = event.time
-            phase = 'answering'
-          } else if (chunk.type === 'tool-call-delta') {
-            phase = 'tool'
-          } else if (chunk.type === 'block-start') {
-            if (chunk.blockType === 'reasoning') {
-              reasoning = ''
-              phase = 'reasoning'
-            } else if (chunk.blockType === 'text') {
-              phase = 'answering'
-            }
-          }
-        } else if (event.type === 'assistant/message') {
-          var assistantMessage = objectOf(data.message)
-          var contentReasoning = reasoningFromContent(assistantMessage.content)
-          if (contentReasoning !== '') reasoning = contentReasoning
-          if (hasReplyText(assistantMessage) && typeof event.time === 'number') lastReplyAt = event.time
-          phase = 'answering'
-        } else if (event.type === 'user/message') {
-          // 用户回答后提问的等待就结束了；即便工具结果还没回来，也不再算「等你回答」。
-          if (isQuestionReply(messageOf(data))) {
-            openAskId = ''
-            askQuestion = ''
-          }
-        } else if (event.type === 'turn/end') {
-          endedAt = lastTime
-          endReason = data.reason && typeof data.reason === 'object' ? data.reason : null
-          phase = 'done'
-        }
-      }
-
-      var running = endedAt === 0 && !(options && options.running === false)
-      if (endedAt === 0 && options && options.running === false) endedAt = lastTime
-      var nowMs = typeof now === 'number' ? now : Date.now()
-      var elapsedMs = Math.max(0, (endedAt > 0 ? endedAt : nowMs) - startedAt)
-      var silenceMs = running ? Math.max(0, nowMs - lastTime) : 0
-      var quietMs = running ? Math.max(0, nowMs - lastReplyAt) : 0
-      var status = running ? 'running' : (endReason === null ? 'interrupted' : turnStatusOfReason(endReason))
-      var awaiting = ''
-      if (running && pendingApproval) awaiting = 'approval'
-      else if (running && openAskId !== '') awaiting = 'question'
-
-      return {
-        turn: turn,
-        running: running,
-        startedAt: startedAt,
-        turnStartKnown: turnStartKnown,
-        elapsedMs: elapsedMs,
-        lastEventAt: lastTime,
-        silenceMs: silenceMs,
-        lastReplyAt: lastReplyAt,
-        quietMs: quietMs,
-        endedAt: endedAt,
-        endReason: endReason,
-        status: status,
-        steps: steps,
-        actions: actions,
-        tool: tool,
-        reasoning: latestReasoningLine(reasoning),
-        phase: phase,
-        awaiting: awaiting,
-        askQuestion: awaiting === 'question' ? askQuestion : '',
-        approvalTool: awaiting === 'approval' ? approvalTool : '',
-      }
     }
 
     /** 把毫秒压成「2 分 10 秒」；t 只负责单位，数值格式保持稳定。 */
@@ -2101,1523 +1251,13 @@ window.__ModuleLoader__.load({
      * 徽标里用的粗粒度时长：分钟起步，不往小数点/秒走。
      * 「无新输出 12 分 47 秒」太长，而且徽标里秒级跳动只会让人以为是坏掉。
      */
-    function formatBriefDuration(ms, t) {
-      var seconds = typeof ms === 'number' && isFinite(ms) ? Math.max(0, Math.round(ms / 1000)) : 0
-      var minutes = Math.max(1, Math.floor(seconds / 60))
-      if (minutes < 60) return trf(t, 'duration.minuteOnly', { m: minutes }, minutes + ' 分')
-      return formatDuration(seconds * 1000, t)
-    }
-
-    /** user/message 的 data 有的包在 message 里，有的直接是消息体。 */
-    function messageOf(data) {
-      if (data && data.message && typeof data.message === 'object') return data.message
-      return data && typeof data === 'object' ? data : {}
-    }
-
-    function userPromptOf(data) {
-      var message = messageOf(data)
-      if (!Array.isArray(message.content)) return ''
-      var source = message.source
-      if (source && typeof source === 'object' && source.kind !== 'user' && source.kind !== 'user-question-reply') return ''
-      var parts = []
-      for (var index = 0; index < message.content.length; index += 1) {
-        var block = message.content[index]
-        if (!block || block.type !== 'text' || typeof block.text !== 'string' || block.text.trim() === '') continue
-        parts.push(block.text.trim())
-      }
-      return clipText(parts.join('\n'), 200)
-    }
-
-    /**
-     * 徽标：运行中只留一个脉冲点。
-     *
-     * DSH 正文区的过程行已经实时显示「正在分析请求 / 正在运行命令」和当前思考，
-     * 徽标再把动作词说一遍就是同一屏里的重复展示。状态词只留给正文区不会说的
-     * 异常态与结束态（无新输出 / 等你回答 / 待批准 / 出错 / 已完成…）。
-     */
-    function StatusChip(props) {
-      // 状态一律用颜色的点区分：蓝=运行中、绿=完成、红=出错或拦截、橙=等你反馈
-      // 或卡住、灰=取消 / 中断。完成和运行中只留色点，状态词进 title 与无障碍
-      // 标签；异常态在点后面补一句原因（无新输出多久、待批准哪个工具、失败原因），
-      // 这些不是颜色能替代的。
-      var kind = props.kind
-      var dotClass = kind === 'running' ? 'wdxt-dot' : 'wdxt-dotStatic'
-      if (props.label === '' || kind === 'done') {
-        var named = props.label !== ''
-        return h('span', {
-          className: 'wdxt-status wdxt-statusBare',
-          'data-kind': kind,
-          title: named ? props.label : undefined,
-          'aria-label': named ? props.label : undefined,
-          'aria-hidden': named ? undefined : 'true',
-          role: named && props.live === true ? 'status' : undefined,
-          'aria-live': named && props.live === true ? 'polite' : undefined,
-        }, [h('span', { key: 'dot', className: dotClass })])
-      }
-      return h('span', {
-        className: 'wdxt-status',
-        'data-kind': kind,
-        role: props.live === true ? 'status' : undefined,
-        'aria-live': props.live === true ? 'polite' : undefined,
-      }, [
-        h('span', { key: 'dot', className: dotClass }),
-        h('span', { key: 'label', className: 'wdxt-statusLabel' }, props.label),
-      ])
-    }
-
-    function turnStatusInfo(view, t, stalled) {
-      if (!view || view.turn === 0) return null
-      if (view.running) {
-        if (view.awaiting === 'question') return { kind: 'waiting', label: tr(t, 'turn.status.answer', '等你回答') }
-        if (view.awaiting === 'approval') {
-          // 「待批准」本身没说批准什么；事件里有工具名就带上。
-          var tool = typeof view.approvalTool === 'string' ? view.approvalTool : ''
-          return {
-            kind: 'waiting',
-            label: tool === ''
-              ? tr(t, 'turn.status.approval', '待批准')
-              : trf(t, 'turn.status.approvalFor', { tool: tool }, '待批准 ' + tool),
-          }
-        }
-        // 真没有新输出时优先报「无新输出」，并给出静默了多久：
-        // 这时知道它在跑哪一步没用，要知道它是不是已经停了、停了多久。
-        if (stalled) {
-          var silent = formatBriefDuration(view.silenceMs, t)
-          return { kind: 'stalled', label: trf(t, 'turn.status.stalledFor', { duration: silent }, '无新输出 ' + silent) }
-        }
-        // 正常跑着时不报动作：正文区正在显示同一件事。运行标记交给状态点，
-        // 这一行只负责说「多久没回你」和正文区不会说的异常情况。
-        return { kind: 'running', label: '' }
-      }
-      var status = typeof view.status === 'string' && view.status !== 'idle' ? view.status : 'done'
-      return { kind: status, label: turnStatusLabel(status, t) }
-    }
-
-    /**
-     * 动作流水压成「A → B ×4」：相邻同名动作折叠。
-     * 命令的参数本来就不展示，连着四条一样的「运行命令」除了占位没有信息。
-     */
-    function activityChain(all, t) {
-      var groups = []
-      for (var index = 0; index < all.length; index += 1) {
-        var label = toolLabel(all[index], t)
-        if (label === '') continue
-        var tail = groups.length > 0 ? groups[groups.length - 1] : null
-        if (tail !== null && tail.label === label) tail.count += 1
-        else groups.push({ label: label, count: 1 })
-      }
-      if (groups.length === 0) return ''
-      var shown = groups.slice(-2)
-      var text = shown.map(function (group) {
-        if (group.count === 1) return group.label
-        return trf(t, 'turn.repeat', { label: group.label, count: group.count }, group.label + ' ×' + group.count)
-      }).join(' → ')
-      return (groups.length > shown.length ? '… → ' : '') + text
-    }
-
-    /**
-     * 活动流水（仅在设置里显式打开「活动流水」时才进这一行）：等回答时给那句
-     * 问题本身，其余给最近两个动作。默认不给——正文区的过程行已经在实时显示
-     * 当前动作和思考，这里再说一遍没有新信息。
-     */
-    function activityText(view, t) {
-      if (!view || view.turn === 0) return ''
-      // 等你回答时有用的是那句问题本身；`ask` 的动作名里已经带了一次，别再叠一个动词。
-      if (view.awaiting === 'question' && typeof view.askQuestion === 'string' && view.askQuestion !== '') return clipText(view.askQuestion, 60)
-      var all = Array.isArray(view.actions) ? view.actions : []
-      if (all.length > 0) return activityChain(all, t)
-      return ''
-    }
-
-    /** turn/end 的失败原因压成一句：有 message 用它，没有就退回错误码。 */
-    function turnErrorText(view) {
-      var reason = view && view.endReason && typeof view.endReason === 'object' ? view.endReason : {}
-      var failure = reason.error && typeof reason.error === 'object' ? reason.error : {}
-      var message = typeof failure.message === 'string' ? clipText(failure.message, 80) : ''
-      if (message !== '') return message
-      return typeof failure.code === 'string' ? failure.code : ''
-    }
-
-    /**
-     * 组装这一行的各个片段。每个片段只由自己的开关控制，互不牵连。
-     * @param {string} [noteText] - 运行中这一轮最新一条进度摘要的正文。
-     * @returns {Array<{ key: string, text: string, className: string }>}
-     */
-    function buildTurnSegments(view, settings, t, summary, jobs, noteText, noteStaleMs) {
-      var segments = []
-      if (!view || view.turn === 0) return segments
-      var progress = settings.progress === true
-      if (progress) {
-        if (view.running) {
-          // 运行中不再写「多久没给你回复」：正文区的过程行已经在算同一个秒数，
-          // 两行并排只差几秒，读起来是同一条信息说两遍。改成「会话回顾」里这一轮
-          // 最新一条进度摘要——过程行只说此刻，不会给出这段时间的整体进展。
-          if (typeof noteText === 'string' && noteText !== '') {
-            segments.push({ key: 'note', text: noteText, className: 'wdxt-note' })
-            // 这一条已经是旧的了：明确说出「多久没更新」，否则时间点停在半小时前
-            // 很容易被读成「现在就这样」，而实际上中间那一档根本没记下来。
-            if (typeof noteStaleMs === 'number' && noteStaleMs > 0) {
-              var staleDuration = formatBriefDuration(noteStaleMs, t)
-              segments.push({
-                key: 'stale',
-                text: trf(t, 'turn.noteStale', { duration: staleDuration }, '已 ' + staleDuration + '没更新'),
-                title: trf(t, 'turn.noteStaleHint', { duration: staleDuration }, '这条进度之后已 ' + staleDuration + ' 没有新进度：页面不在前台时不会写，回到前台后最迟等一个间隔补一条'),
-                className: 'wdxt-stale',
-              })
-            }
-          }
-        } else {
-          // 结束态保留「用时」：完成的轮次页脚本来就不显示耗时，这不是重复。
-          // 但「第 2 轮 · 用时 8 分 40 秒」太长，压成 `#2 · ◷ 8:40`，宽度留给摘要。
-          var duration = formatDuration(view.elapsedMs, t)
-          segments.push({
-            key: 'meta',
-            turn: view.turn,
-            text: compactDuration(view.elapsedMs),
-            title: trf(t, 'turn.took', { turn: view.turn, duration: duration }, '第 ' + view.turn + ' 轮 · 用时 ' + duration),
-            className: 'wdxt-meta',
-          })
-        }
-      }
-      // 出错时「出错」两个字说明了状态，没说为什么；把原因挂上去。
-      var failure = view.running ? '' : turnErrorText(view)
-      if (failure !== '') segments.push({ key: 'reason', text: trf(t, 'turn.errorReason', { reason: failure }, '原因：' + failure), className: 'wdxt-reason' })
-      // 后台任务还在跑：不管本轮是否结束都挂在这一行，顺带给出最近一行动作。
-      if (settings.jobs !== false && Array.isArray(jobs) && jobs.length > 0) {
-        var jobsText = jobSegmentText(jobs, t, view.running)
-        if (jobsText !== '') segments.push({ key: 'jobs', text: jobsText, className: 'wdxt-jobs' })
-      }
-      var activityShown = false
-      // 默认只信正文区：过程行已经在实时显示当前动作和思考，这一行不再复述。
-      // 用户在设置里显式打开「活动流水」时才摊开本地流水。
-      if (settings.activity === true) {
-        var activity = activityText(view, t)
-        if (activity !== '') {
-          segments.push({ key: 'activity', text: activity, className: 'wdxt-activity' })
-          activityShown = true
-        }
-      }
-      if (settings.summary && summary && summary.text) {
-        segments.push({ key: 'summary', text: '※ ' + summary.text, className: 'wdxt-summary' })
-      }
-      // 完成后没有摘要时，至少留一句「最后做了什么」，否则这一行只剩状态和耗时。
-      // 已经给了失败原因的行不再补最后动作：两句话挤在一行，谁也读不完。
-      if (!view.running && progress && failure === '' && !activityShown && !(settings.summary && summary && summary.text)) {
-        var lastActivity = activityText(view, t)
-        if (lastActivity !== '') segments.push({ key: 'activity', text: lastActivity, className: 'wdxt-activity' })
-      }
-      return segments
-    }
-
-    function lineSettings(settings) {
-      var value = (settings && settings.value) || settings || {}
-      var stall = value.recapStallSeconds
-      var stallSeconds = typeof stall === 'number' ? stall : Number(stall)
-      if (!isFinite(stallSeconds) || stallSeconds < 60) stallSeconds = 600
-      if (stallSeconds > 3600) stallSeconds = 3600
-      return {
-        activity: value.recapActivity === true,
-        summary: value.recap !== false,
-        progress: value.recapProgress !== false,
-        jobs: value.recapJobs !== false,
-        stallMs: stallSeconds * 1000,
-      }
-    }
-
-    /**
-     * 只看与「当前轮 + 当前时间窗」相交的事件，并把这段时间压成
-     * 叙述摘要的输入：思考片段和去参数的动作。
-     * 命令的目标就是脚本参数，这里只保留动词；读写文件保留文件名。
-     */
-    function collectProgressDigest(entries, view, bucket, windowMs) {
-      var span = Math.max(1, Number(windowMs) || 1)
-      var turn = view && typeof view.turn === 'number' ? view.turn : 0
-      var anchorTime = view && typeof view.lastReplyAt === 'number' ? view.lastReplyAt : 0
-      var from = anchorTime + Math.max(0, bucket - 1) * span
-      var to = anchorTime + bucket * span
-      var empty = { from: from, to: to, windowMs: span, reasoning: '', actions: [], events: 0 }
-      if (turn === 0) return empty
-
-      var reasoning = ''
-      var actions = []
-      var events = 0
-      var list = Array.isArray(entries) ? entries : []
-      for (var index = 0; index < list.length; index += 1) {
-        var event = eventOf(list[index])
-        if (!event || eventTurn(event) !== turn) continue
-        var time = typeof event.time === 'number' ? event.time : 0
-        if (time < from || time >= to) continue
-        var data = objectOf(event.data)
-        // 只把「模型真正做了点什么」算成活动：思考、完整助手消息里的思考、工具调用。
-        // 步骤开始、工具结果、审批结果、用户回复都只是流程事件；把它们算进来会让
-        // 一个只有 step/start + tool/result 的窗口写出「在推进，暂无新的说明」。
-        // 回复正文也不在这里算：它会把 anchor 重置到这一刻，正好是新窗口的起点。
-
-        if (event.type === 'assistant/live-chunk') {
-          var chunk = objectOf(data.chunk)
-          if (chunk.type === 'reasoning-delta') {
-            if (typeof chunk.text === 'string' && chunk.text !== '') events += 1
-            reasoning += String(chunk.text || '')
-          }
-          continue
-        }
-        if (event.type === 'assistant/message') {
-          var message = objectOf(data.message)
-          var contentReasoning = reasoningFromContent(message.content)
-          if (contentReasoning !== '') {
-            events += 1
-            // 同一步可能既有 live-chunk 又有完整 message：忽略空白差异后能互相包含时
-            // 只留更全的一份，不同步骤的思考则追加，不能因为窗口里已有思考就整段丢弃。
-            if (reasoning === '') reasoning = contentReasoning
-            else {
-              var normalizedReasoning = reasoning.replace(/\s+/gu, '')
-              var normalizedContent = contentReasoning.replace(/\s+/gu, '')
-              if (normalizedReasoning.indexOf(normalizedContent) === -1) {
-                reasoning = normalizedContent.indexOf(normalizedReasoning) !== -1
-                  ? contentReasoning
-                  : reasoning + '\n' + contentReasoning
-              } else if (normalizedContent.length > normalizedReasoning.length) {
-                reasoning = contentReasoning
-              }
-            }
-          }
-          continue
-        }
-        if (event.type === 'tool/call') {
-          events += 1
-          var described = describeToolCall(data.name, data.arguments)
-          var keepTarget = described.verb !== 'command' && described.verb !== 'search' && described.verb !== 'web'
-          var target = keepTarget ? described.target : ''
-          var found = null
-          for (var actionIndex = 0; actionIndex < actions.length; actionIndex += 1) {
-            if (actions[actionIndex].verb === described.verb && actions[actionIndex].target === target) {
-              found = actions[actionIndex]
-              break
-            }
-          }
-          if (found === null) actions.push({ verb: described.verb, target: target, count: 1 })
-          else found.count += 1
-        }
-      }
-      return {
-        from: from,
-        to: to,
-        windowMs: span,
-        reasoning: clipTextTail(reasoning, 6000),
-        actions: actions,
-        events: events,
-      }
-    }
-
-    function progressActionLabels(digest, t) {
-      var labels = []
-      var actions = digest && Array.isArray(digest.actions) ? digest.actions : []
-      for (var index = 0; index < actions.length; index += 1) {
-        var action = actions[index]
-        var label = toolLabel({ verb: action.verb, target: action.target }, t)
-        if (label === '') continue
-        if (action.count > 1) label += ' ×' + action.count
-        labels.push(label)
-      }
-      return labels
-    }
-
-    /**
-     * 本地兜底也要避开命令句，否则模型摘要被拦下后仍会显示脚本参数。
-     * 除了路径和 `--flag`，shell 自己的结构（`; do`、管道、`$VAR`、开头的
-     * while/for）也当命令处理：任务名里出现这些词，对人来说是噪音。
-     */
-    function containsCommandText(text) {
-      return /\/Users\/|\/home\/|\s--[A-Za-z][\w-]*|`[^`]+`|;\s*(?:do|done|then|fi)\b|&&|\|\||\$\{[A-Za-z_]|\$[A-Za-z_][\w]*|^\s*(?:sudo|cd|export|while|for|if|nohup|source)\s/u.test(String(text || ''))
-    }
-
-    /**
-     * 模型失败时的本地兜底：只说这一段做了什么动作，不抄思考原文。
-     *
-     * 思考是模型的草稿：常常是英文、带代码片段或写一半的句子（`(conte…`、
-     * `- **No subtitles!`、`[[工作台.base#视图名]]?`）。它在这个窗口里只用于
-     * 喂给模型改写；模型没写成时，宁可只说「在运行命令、读取」这种能核对的事实，
-     * 也不要把草稿直接贴上「会话回顾」——那正是让人看不懂的那类进度。
-     */
-    function progressLocalSummary(digest, actions, t) {
-      var labels = []
-      for (var index = 0; index < actions.length && labels.length < 3; index += 1) {
-        var label = String(actions[index] || '').replace(/ ×\d+$/u, '').trim()
-        if (label !== '') labels.push(label)
-      }
-      if (labels.length > 0) {
-        return trf(t, 'progress.doing', { actions: labels.join('、') }, '在' + labels.join('、'))
-      }
-      // 这里只会在「窗口里有事件、但没有任何动作」时走到：说「在推进」比
-      // 说「没有新输出」准确，后者只留给真正的空窗口（空窗口已经不发进度了）。
-      if (digest && Number(digest.events) > 0) return tr(t, 'progress.activityOnly', '在推进，暂无新的说明')
-      return tr(t, 'progress.noOutput', '这段时间没有新输出')
-    }
-
-    /**
-     * 运行中的这一行显示「会话回顾」里这一轮最新一条进度摘要的正文。
-     *
-     * 那条摘要是 Host 按时间窗用便宜模型写成的「在解决什么、推进到哪」，
-     * 和面板里看到的一字不差；本地从事件窗口拼出来的粗摘要会把思考碎片里的
-     * 代码片段（`(available == null ?`）带上屏，所以这一行只认已存下的摘要。
-     * 后台任务的进度挂在任务组里，不属于这一轮的进展，跳过。
-     */
-    /**
-     * 同一份回顾历史里这一轮的「回复」正文：面板「回复」那一栏用的就是它。
-     * 只有摘要记录（kind 不是 progress）才存 assistant / question；后台任务的
-     * 进度没有，跳过。摘要接口在「沿用上一轮文字」时可能带回上一轮的回复，
-     * 所以以历史里这一轮实际记下的那条为准。
-     */
-    function latestTurnReply(items, turn) {
-      var best = null
-      var list = Array.isArray(items) ? items : []
-      for (var index = 0; index < list.length; index += 1) {
-        var item = list[index]
-        if (!item || item.kind === 'progress') continue
-        if (typeof item.turn !== 'number' || item.turn !== turn) continue
-        var reply = typeof item.assistant === 'string' ? item.assistant.trim() : ''
-        var question = typeof item.question === 'string' ? item.question.trim() : ''
-        if (reply === '' && question === '') continue
-        if (best === null || (Number(item.at) || 0) > (Number(best.at) || 0)) best = item
-      }
-      if (best === null) return null
-      return {
-        reply: typeof best.assistant === 'string' ? best.assistant : '',
-        question: typeof best.question === 'string' ? best.question : '',
-      }
-    }
-
-    /**
-     * 运行中那一行要显示的文本：`11:27 批量数量输入正抽成共用组件…`。
-     * 时间点用和面板同一套 formatRecapTime（当天只给时分），让「这条进度是什么
-     * 时候写的」一眼可见；旧记录没有 at 时只给正文。
-     */
-    function progressNoteText(note) {
-      if (!note || typeof note.text !== 'string' || note.text === '') return ''
-      var time = typeof note.at === 'number' && note.at > 0 ? formatRecapTime(note.at) : ''
-      return time === '' ? note.text : time + ' ' + note.text
-    }
-
-    /**
-     * 这一条进度摘要有多旧：超过「一个间隔 + 宽限」还没被更新，就说明中间至少
-     * 漏掉了一档（页面被遮挡、窗口在后台、整页挂起时都要等下一次边界才有新条目）。
-     * 返回 0 表示还算新鲜；等你回答 / 待批准时返回 0——那段时间本来就不记。
-     */
-    function progressNoteStaleMs(note, nowMs, stallMs, awaiting) {
-      if (!note || typeof note.at !== 'number' || note.at <= 0) return 0
-      if (awaiting === 'question' || awaiting === 'approval') return 0
-      var now = typeof nowMs === 'number' ? nowMs : Date.now()
-      var span = Math.max(60000, Number(stallMs) || 600000)
-      var age = now - note.at
-      if (age <= 0) return 0
-      // 写入本身有延迟（Host 那次模型调用最多十几秒），边界前后别立刻判过期。
-      var grace = Math.max(60000, Math.min(180000, Math.floor(span / 6)))
-      return age > span + grace ? age : 0
-    }
-
-    function latestProgressNote(items, turn) {
-      var best = null
-      var list = Array.isArray(items) ? items : []
-      for (var index = 0; index < list.length; index += 1) {
-        var item = list[index]
-        if (!item || item.kind !== 'progress') continue
-        if (typeof item.turn !== 'number' || item.turn !== turn) continue
-        if (typeof item.jobId === 'string' && item.jobId !== '') continue
-        if (typeof item.summary !== 'string' || item.summary === '') continue
-        if (best === null || (Number(item.at) || 0) > (Number(best.at) || 0)) best = item
-      }
-      if (best === null) return null
-      return {
-        turn: turn,
-        text: best.summary,
-        at: best.at,
-        generated: best.generated === true,
-        // 刷新后 turn/start 可能滚出事件窗口；行上要用历史条目记下的真实 anchor
-        // 和起点来校正当前窗口，不能只留展示用的 text/at。
-        anchor: Number(best.anchor) || 0,
-        turnStartedAt: Number(best.turnStartedAt) || 0,
-        bucket: Number(best.bucket) || 0,
-        windowFromMs: Number(best.windowFromMs) || 0,
-        windowToMs: Number(best.windowToMs) || 0,
-        elapsedMs: Number(best.elapsedMs) || 0,
-        silenceMs: Number(best.silenceMs) || 0,
-        status: typeof best.status === 'string' ? best.status : '',
-      }
-    }
-
-    /** DSH 会把当前语言同步到 <html lang>；只区分中英文，和插件字典一致。 */
-    function activeUiLang() {
-      try {
-        var lang = document && document.documentElement ? String(document.documentElement.lang || '') : ''
-        if (lang === '' && typeof navigator !== 'undefined') lang = String(navigator.language || '')
-        if (lang !== '') return lang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en'
-      } catch (error) {
-        // 非浏览器环境按中文处理。
-      }
-      return 'zh'
-    }
-
-    /**
-     * 运行中的进度快照：每 `stallMs` 没给用户回复记一条。
-     * 摘要写「这 10 分钟的思路和进展」，不再罗列命令；真正的模型摘要由
-     * Host 的 progress 路由生成，这里只带时间窗和思考片段过去。
-     */
-    /**
-     * 刷新后事件窗口可能已经没有 turn/start：view.startedAt / lastReplyAt 会
-     * 从窗口里第一条同轮事件开始，整轮的窗口和 anchor 都偏移。面板里同一轮
-     * 已有进度条目时，用它记下的真实起点/anchor 校正；有用户回复时 anchor
-     * 本身是真实事件时间，不跟着偏移。
-     */
-    function progressViewOf(view, historyEntry) {
-      if (!view || view.turnStartKnown !== false || !historyEntry
-        || Number(historyEntry.turn) !== Number(view.turn)) return view
-      var histStart = Number(historyEntry.turnStartedAt) || 0
-      var histAnchor = Number(historyEntry.anchor) || 0
-      var shift = histStart > 0 && Number(view.startedAt) > histStart ? Number(view.startedAt) - histStart : 0
-      var nextView = Object.assign({}, view)
-      if (histStart > 0) {
-        nextView.startedAt = histStart
-        nextView.elapsedMs = Math.max(0, Number(view.elapsedMs) + shift)
-      }
-      // 没有回复时 lastReplyAt 等于窗口起点，也跟着偏；有回复时它是真实的，
-      // 只把起点和 elapsed 拉回去。
-      if (histAnchor > 0 && Number(view.lastReplyAt) <= Number(view.startedAt) + 1000) {
-        nextView.lastReplyAt = histAnchor
-        nextView.quietMs = Math.max(0, Number(view.quietMs) + shift)
-      }
-      return nextView
-    }
-
-    function progressEntryOf(view, settings, t, entries, lang, options) {
-      var effective = progressViewOf(view, options && options.historyEntry)
-      var bucket = Math.max(1, Math.floor(effective.quietMs / settings.stallMs))
-      var windowMs = settings.stallMs
-      var digest = collectProgressDigest(entries, effective, bucket, windowMs)
-      // 补记发生在档位中间：这一档还没走完，时间窗就别写到未来，否则面板上的
-      // 「11–20 分」会比实际多出一截。
-      var catchUp = Boolean(options && options.catchUp)
-      if (catchUp) {
-        var nowCap = Date.now()
-        if (digest.to > nowCap) digest.to = nowCap
-        if (digest.from > digest.to) digest.from = digest.to
-      }
-      var actions = progressActionLabels(digest, t)
-      return {
-        turn: effective.turn,
-        bucket: bucket,
-        // 这一档里有没有真实事件；0 表示模型这段时间什么都没做，不要写进度。
-        events: digest.events,
-        // 锚点跟着「上一次回复」走：同一次等待、同一个档位只记一条。
-        anchor: typeof effective.lastReplyAt === 'number' ? effective.lastReplyAt : 0,
-        status: 'stalled',
-        summary: progressLocalSummary(digest, actions, t),
-        activity: actions.join('；'),
-        digest: {
-          reasoning: digest.reasoning,
-          actions: actions,
-        },
-        lang: lang === 'en' ? 'en' : 'zh',
-        windowMs: windowMs,
-        windowFromMs: digest.from,
-        windowToMs: digest.to,
-        turnStartedAt: typeof effective.startedAt === 'number' ? effective.startedAt : 0,
-        elapsedMs: effective.elapsedMs,
-        // 真实的「多久没回复」：不是档位长度（补记/截断窗口时两者会差一截）。
-        silenceMs: Math.max(0, Number(effective.quietMs) || 0),
-        steps: effective.steps,
-        catchUp: catchUp,
-      }
-    }
-
-    /**
-     * 当前档位是不是「刚跨过去」。
-     *
-     * 只按 `floor(quietMs / stallMs)` 判断的话，切回会话、整页刷新、从休眠或
-     * 后台唤醒后第一次看到的档位往往已经过去一大半；这时立刻记一条，下一条
-     * 边界可能几十秒后就到，同一轮里就会出现两条只隔一两分钟的进度。
-     *
-     * 所以只有距档位起点不超过「间隔的一半，且不超过 1 分钟」才记（正常每秒
-     * tick 时是 0–1 秒，后台节流到 1 分钟一次也还赶得上）；已经过期的档位直接
-     * 跳过，等下一档。相邻两条因此至少隔「间隔 - 容差」。
-     */
-    function progressWindowOf(quietMs, stallMs) {
-      var span = Math.max(1, Number(stallMs) || 1)
-      var quiet = Math.max(0, Number(quietMs) || 0)
-      var bucket = Math.floor(quiet / span)
-      var offset = quiet - bucket * span
-      var tolerance = Math.max(1000, Math.min(60000, Math.floor(span / 2)))
-      return { bucket: bucket, fresh: bucket >= 1 && offset <= tolerance }
-    }
-
-    /**
-     * 这一秒该不该记一条进度；该记时返回档位和去重键，不该记时返回 null。
-     * 同一次等待、同一个档位只发一次：键里带 turn + 上一次回复时间和档位。
-     */
-    function progressDueOf(view, cfg, reported) {
-      if (!view || view.running !== true || view.turn === 0) return null
-      if (!cfg || cfg.progress !== true) return null
-      // 正在等用户回答 / 等审批时不记进度：这段时间没有模型活动，记了也只是
-      // 「没有新输出」。等用户答完、模型重新动起来，再按下一档继续。
-      if (view.awaiting === 'question' || view.awaiting === 'approval') return null
-      var window = progressWindowOf(view.quietMs, cfg.stallMs)
-      if (!window.fresh) return null
-      var key = view.turn + ':' + view.lastReplyAt + ':' + window.bucket
-      if (reported && reported[key] === true) return null
-      return { bucket: window.bucket, key: key }
-    }
-
-    /**
-     * 回到前台时要不要立刻补一条（不等下一次档位边界）。
-     *
-     * 页面被遮挡 / 挂起时不会写进度，回来时当前档位往往已经过了大半；原来只认
-     * 「刚跨过边界」，于是一整段没有任何记录，行上停着很久以前的那条。这里补：
-     * 只要真的漏了一整个间隔、这一档还没记过、且离下一次边界还有两分钟以上，
-     * 就按当前档位补一条（时间窗截到此刻，不写到未来）。
-     */
-    function progressCatchUpOf(view, cfg, reported, lastRecordedAt, nowMs) {
-      if (!view || view.running !== true || view.turn === 0) return null
-      if (!cfg || cfg.progress !== true) return null
-      if (view.awaiting === 'question' || view.awaiting === 'approval') return null
-      var span = Math.max(1, Number(cfg.stallMs) || 1)
-      var quiet = Math.max(0, Number(view.quietMs) || 0)
-      var bucket = Math.floor(quiet / span)
-      if (bucket < 1) return null
-      var key = view.turn + ':' + view.lastReplyAt + ':' + bucket
-      if (reported && reported[key] === true) return null
-      var recordedAt = Math.max(0, Number(lastRecordedAt) || 0)
-      var now = typeof nowMs === 'number' ? nowMs : Date.now()
-      // 上一档刚记过就不再补；没记过也别补（那说明这一轮还没有任何进度）。
-      if (recordedAt <= 0 || now - recordedAt < span) return null
-      // 离下一次边界不到两分钟就等它：补一条紧接着又来一条，读起来像重复。
-      if (span - (quiet - bucket * span) < 120000) return null
-      return { bucket: bucket, key: key, catchUp: true }
-    }
-
-    var RECAP_SEP = ' · '
-
-    // ---------------------------------------------------- background jobs
-
-    /**
-     * 从客户端 jobs 服务的 roster 里取「还在跑」的后台任务。
-     * 只要 `running` / `stopping`：结算后的任务由 DSH 自己通知模型，不再记进度。
-     */
-    function liveJobsOf(rows, now) {
-      var list = Array.isArray(rows) ? rows : []
-      var result = []
-      var nowMs = typeof now === 'number' ? now : Date.now()
-      for (var index = 0; index < list.length; index += 1) {
-        var job = list[index]
-        if (!job || typeof job.id !== 'string' || job.id === '') continue
-        if (job.status !== 'running' && job.status !== 'stopping') continue
-        var startedAt = Number(job.startedAt) || 0
-        result.push({
-          id: job.id,
-          kind: typeof job.kind === 'string' ? job.kind : '',
-          label: clipText(job.label, 80),
-          status: job.status,
-          progress: typeof job.progress === 'string' ? clipText(job.progress, 80) : '',
-          startedAt: startedAt,
-          elapsedMs: startedAt > 0 ? Math.max(0, nowMs - startedAt) : 0,
-          outputTotal: job.output && typeof job.output.total === 'number' ? job.output.total : 0,
-        })
-      }
-      return result
-    }
-
-    /** 后台任务输出里的最后一行；去掉 ANSI 颜色和 `\r` 覆盖行。 */
-    function jobOutputLine(text, maxChars) {
-      var clean = String(text === undefined || text === null ? '' : text)
-        .replace(/\u001b\[[0-9;]*[A-Za-z]/gu, '')
-        .replace(/\r\n/gu, '\n')
-        .replace(/\r/gu, '\n')
-      var lines = clean.split('\n')
-      var line = ''
-      for (var index = lines.length - 1; index >= 0; index -= 1) {
-        var candidate = lines[index].replace(/\s+/gu, ' ').trim()
-        if (candidate !== '') {
-          line = candidate
-          break
-        }
-      }
-      return clipText(line, maxChars || 120)
-    }
-
-    /**
-     * 最近几行输出：给摘要模型解释「这个任务在做什么」用。
-     * 去掉 ANSI 颜色、把 `\r` 覆盖行展开，只留最近的非空行。
-     */
-    function jobOutputTail(text, maxChars, maxLines) {
-      var limit = Math.max(1, Number(maxChars) || 600)
-      var linesLimit = Math.max(1, Number(maxLines) || 6)
-      var clean = String(text === undefined || text === null ? '' : text)
-        .replace(/\u001b\[[0-9;]*[A-Za-z]/gu, '')
-        .replace(/\r\n/gu, '\n')
-        .replace(/\r/gu, '\n')
-      var lines = clean.split('\n')
-      var picked = []
-      for (var index = lines.length - 1; index >= 0 && picked.length < linesLimit; index -= 1) {
-        var line = lines[index].replace(/\s+/gu, ' ').trim()
-        if (line !== '') picked.unshift(line.slice(0, 160))
-      }
-      var tail = picked.join('\n')
-      while (tail.length > limit && picked.length > 1) {
-        picked.shift()
-        tail = picked.join('\n')
-      }
-      return tail.length > limit ? '…' + tail.slice(-limit) : tail
-    }
-
-    /** 展示名：命令式的 label（带路径/参数）换成「bash 任务」，避免把命令流水再带回来。 */
-    function jobDisplayName(job, t) {
-      var label = typeof job.label === 'string' ? job.label.trim() : ''
-      var kind = typeof job.kind === 'string' ? job.kind : ''
-      if (label === '') return kind !== '' ? trf(t, 'progress.jobKindName', { kind: kind }, kind + ' 任务') : tr(t, 'progress.jobGeneric', '后台任务')
-      if (label.length > 60 || containsCommandText(label)) {
-        return kind !== '' ? trf(t, 'progress.jobKindName', { kind: kind }, kind + ' 任务') : tr(t, 'progress.jobGeneric', '后台任务')
-      }
-      return label
-    }
-
-    /**
-     * 这一轮的用户要求：以 turn/start 为界，取它之后第一条真人用户消息。
-     *
-     * 真实日志里 `turn/start` 先出现、`user/message` 紧随其后，而且用户消息本身
-     * 不带 turn 字段；所以按「本轮开头的第一条 user 消息」取，避免把中途的追问
-     * （比如「进度呢」）或上一轮的请求当成任务出发点。找不到就返回空，不猜。
-     */
-    function turnGoalOf(entries, turn) {
-      var list = Array.isArray(entries) ? entries : []
-      var startIndex = -1
-      if (turn > 0) {
-        for (var cursor = list.length - 1; cursor >= 0; cursor -= 1) {
-          var candidate = eventOf(list[cursor])
-          if (candidate && candidate.type === 'turn/start' && eventTurn(candidate) === turn) {
-            startIndex = cursor
-            break
-          }
-        }
-      }
-      if (startIndex >= 0) {
-        for (var index = startIndex + 1; index < list.length; index += 1) {
-          var event = eventOf(list[index])
-          if (!event || event.type !== 'user/message') continue
-          var prompt = userPromptOf(event.data)
-          if (prompt !== '') return prompt
-        }
-        return ''
-      }
-      if (turn > 0) return ''
-      // 没有轮次信息（旧窗口/刷新只拿到尾部事件）时退回最后一条用户消息。
-      for (var fallbackIndex = list.length - 1; fallbackIndex >= 0; fallbackIndex -= 1) {
-        var fallbackEvent = eventOf(list[fallbackIndex])
-        if (!fallbackEvent || fallbackEvent.type !== 'user/message') continue
-        var fallbackPrompt = userPromptOf(fallbackEvent.data)
-        if (fallbackPrompt !== '') return fallbackPrompt
-      }
-      return ''
-    }
-
-    /** 任务在做什么：产出里的最后一行 > 它自己的 progress 行 > 没有输出。 */
-    function jobActivityLine(job, t) {
-      var line = typeof job.line === 'string' && job.line !== '' ? job.line : ''
-      if (line === '') line = job.progress || ''
-      if (line === '') return tr(t, 'progress.jobNoOutput', '还没有输出')
-      return line
-    }
-
-    /**
-     * 一行里的后台任务片段：几个在跑 + 其中一个的名字/时长/最近一行输出。
-     * 之前只报「已运行」最大值和「最近输出」，名字缺失、两个数字还可能来自不同任务，
-     * 多个任务时读不出「到底哪个在干什么」。
-     */
-    function jobSegmentText(jobs, t, turnRunning) {
-      var live = Array.isArray(jobs) ? jobs : []
-      if (live.length === 0) return ''
-      var head = live.length > 1
-        ? (turnRunning
-            ? trf(t, 'progress.jobsRunning', { count: live.length }, '后台任务 ' + live.length + ' 个运行中')
-            : trf(t, 'progress.jobsStillRunning', { count: live.length }, '后台任务 ' + live.length + ' 个仍在运行'))
-        : (turnRunning
-            ? tr(t, 'progress.jobsRunningOne', '后台任务运行中')
-            : tr(t, 'progress.jobsStillRunningOne', '后台任务仍在运行'))
-      // 优先说明「最近有输出」的那个任务：名字、时长、输出放在同一个任务上。
-      var described = live[0]
-      var line = ''
-      for (var cursor = live.length - 1; cursor >= 0; cursor -= 1) {
-        line = live[cursor].line || live[cursor].progress || ''
-        if (line !== '') {
-          described = live[cursor]
-          break
-        }
-      }
-      var name = jobDisplayName(described, t)
-      var parts = [head]
-      if (described.elapsedMs > 0) {
-        var duration = formatDuration(described.elapsedMs, t)
-        parts.push(trf(t, 'progress.jobNameElapsed', { name: name, duration: duration }, '「' + name + '」已运行 ' + duration))
-      } else if (name !== '') {
-        parts.push('「' + name + '」')
-      }
-      parts.push(line !== ''
-        ? trf(t, 'progress.jobLastOutput', { line: line }, '最近输出：' + line)
-        : tr(t, 'progress.jobNoOutput', '还没有输出'))
-      return parts.join(RECAP_SEP)
-    }
-
-    /**
-     * 写进「会话回顾」的本地摘要：先点出这一轮要什么（会话上下文），
-     * 再说哪个任务跑了多久、最后吐了什么（任务输出）。
-     */
-    function jobProgressSummary(jobs, t, goal) {
-      var live = Array.isArray(jobs) ? jobs : []
-      if (live.length === 0) return ''
-      var perJob = []
-      for (var index = 0; index < live.length && index < 3; index += 1) {
-        var job = live[index]
-        var name = jobDisplayName(job, t)
-        var duration = formatDuration(job.elapsedMs, t)
-        var latest = jobActivityLine(job, t)
-        perJob.push(trf(t, 'progress.jobRunningLabel', { label: name }, '「' + name + '」还在运行')
-          + '，' + trf(t, 'progress.jobElapsed', { duration: duration }, '已运行 ' + duration) + '，'
-          + trf(t, 'progress.jobLastOutput', { line: latest }, '最近输出：' + latest))
-      }
-      if (live.length > 3) perJob.push('…×' + live.length)
-      var body = perJob.join(RECAP_SEP)
-      var context = typeof goal === 'string' ? clipText(goal, 80) : ''
-      if (context === '') return body
-      return trf(t, 'progress.jobAbout', { goal: context }, '关于「' + context + '」：') + body
-    }
-
-    /**
-     * 这一秒该不该为后台任务写一条进度。
-     *
-     * 本轮自己在干活（running 且没在等用户）时不写：轮次进度已经覆盖这段时间，
-     * 后台任务只在那一行露脸。本轮结束、或停在等你回答时，任务的新输出才
-     * 单独成一条；同一间隔内只写一次。
-     */
-    function jobProgressDueOf(view, cfg, now, lastAt) {
-      if (!view || !cfg || cfg.jobs === false || cfg.progress !== true) return false
-      if (typeof view.turn !== 'number' || view.turn < 1) return false
-      if (view.running && !view.awaiting) return false
-      var span = Math.max(1, Number(cfg.stallMs) || 600000)
-      var last = typeof lastAt === 'number' ? lastAt : 0
-      return now - last >= span
-    }
-
-    /** 某个时间点落在哪一轮（取时间 <= 它的最后一个 turn/start）。 */
-    function turnAtTime(items, at) {
-      var list = Array.isArray(items) ? items : []
-      var time = Number(at) || 0
-      var best = 0
-      var bestTime = -Infinity
-      for (var index = 0; index < list.length; index += 1) {
-        var event = eventOf(list[index])
-        if (!event || event.type !== 'turn/start') continue
-        var started = Number(event.time) || 0
-        if (started <= 0 || started > time || started <= bestTime) continue
-        var turn = eventTurn(event)
-        if (turn < 1) continue
-        best = turn
-        bestTime = started
-      }
-      return best
-    }
-
-    /** 某一轮的 turn/start 时间；事件窗口里没有就返回 0。 */
-    function turnStartedAtOf(items, turn) {
-      var list = Array.isArray(items) ? items : []
-      for (var index = list.length - 1; index >= 0; index -= 1) {
-        var event = eventOf(list[index])
-        if (!event || event.type !== 'turn/start') continue
-        if (eventTurn(event) !== turn) continue
-        var time = Number(event.time) || 0
-        if (time > 0) return time
-      }
-      return 0
-    }
-
-    /**
-     * 后台任务还在跑时的进度快照：按任务自己的起点分档，同一次运行、同一档只记一条。
-     * 只有任务真吐了新东西，调用方才应该发这一条；没有新输出的窗口不写进度。
-     */
-    function jobProgressEntryOf(jobs, view, settings, t, lang, now, goal, originTurn, originStartedAt) {
-      var live = Array.isArray(jobs) ? jobs : []
-      if (live.length === 0) return null
-      var turn = Number(originTurn) >= 1 ? Number(originTurn) : (view && typeof view.turn === 'number' ? view.turn : 0)
-      if (turn < 1) return null
-      var span = Math.max(1, Number(settings && settings.stallMs) || 600000)
-      var anchor = 0
-      for (var index = 0; index < live.length; index += 1) {
-        if (live[index].startedAt > 0 && (anchor === 0 || live[index].startedAt < anchor)) anchor = live[index].startedAt
-      }
-      var nowMs = typeof now === 'number' ? now : Date.now()
-      if (anchor === 0) anchor = nowMs
-      var bucket = Math.max(1, Math.floor(Math.max(0, nowMs - anchor) / span))
-      var from = anchor + (bucket - 1) * span
-      var to = Math.min(nowMs, anchor + bucket * span)
-      // 任务进度固定归属「最早启动的那个任务」，Host 会按任务起点把后续条目
-      // 也收拢到任务启动的那一轮，避免同一个任务被拆到好几个轮次组。
-      var primary = live[0]
-      for (var primaryIndex = 1; primaryIndex < live.length; primaryIndex += 1) {
-        if (live[primaryIndex].startedAt > 0 && (primary.startedAt === 0 || live[primaryIndex].startedAt < primary.startedAt)) primary = live[primaryIndex]
-      }
-      return {
-        turn: turn,
-        bucket: bucket,
-        events: live.length,
-        anchor: anchor,
-        jobId: primary.id,
-        jobName: jobDisplayName(primary, t),
-        jobGoal: clipText(goal, 120),
-        status: 'running',
-        summary: jobProgressSummary(live, t, goal),
-        activity: trf(t, 'progress.jobsRunning', { count: live.length }, '后台任务 ' + live.length + ' 个运行中'),
-        digest: {
-          reasoning: '',
-          actions: [],
-          goal: clipText(goal, 120),
-          jobs: live.slice(0, 3).map(function (job) {
-            return {
-              name: jobDisplayName(job, t),
-              kind: job.kind,
-              status: job.status,
-              progress: job.progress,
-              elapsedMinutes: Math.max(0, Math.round(job.elapsedMs / 60000)),
-              line: jobActivityLine(job, t).slice(0, 300),
-              tail: jobOutputTail(job.tail, 600, 6),
-            }
-          }),
-        },
-        lang: lang === 'en' ? 'en' : 'zh',
-        windowMs: span,
-        windowFromMs: from,
-        windowToMs: to,
-        turnStartedAt: Number(originStartedAt) > 0 ? Number(originStartedAt) : (view && typeof view.startedAt === 'number' ? view.startedAt : 0),
-        elapsedMs: Math.max(0, nowMs - anchor),
-        silenceMs: 0,
-        steps: 0,
-      }
-    }
-
-
-    function formatRecap(recap, t) {
-      if (!recap) return ''
-      if (typeof recap.summary === 'string' && recap.summary.trim() !== '') return recap.summary.trim()
-      if (recap.kind === 'question' || recap.question) {
-        var question = recap.question || '…'
-        return recap.user ? recap.user + RECAP_SEP + question : question
-      }
-      if (recap.kind === 'answered') {
-        var user = recap.user || ''
-        var assistant = recap.assistant || ''
-        if (user !== '' && assistant !== '') return user + RECAP_SEP + assistant
-        return user || assistant
-      }
-      if (recap.user) {
-        return recap.user + RECAP_SEP + tr(t, 'turn.pending', '还没回复')
-      }
-      return recap.assistant || ''
-    }
-
-    /**
-     * 输入框上方 / 下方的一行。
-     *
-     * 组件本身不写任何状态到会话；activity 来自事件窗口，
-     * summary 来自 Host 的 `recap` 路由。开关在插件配置里，不进入 prompt。
-     */
-    function TurnRecapDock(props) {
-      var sessionId = props.sessionId
-      var useSession = props.useSession
-      var useSettings = props.useSettings
-      var readFeed = props.readFeed
-      var readJobs = props.readJobs
-      var openProgress = props.openProgress
-      var t = props.t
-
-      var running = (useSession ? useSession(function (s) { return s && s.running }) : false) || false
-      var settings = useSettings ? useSettings(function (s) { return s }) : undefined
-      var cfg = lineSettings(settings)
-
-      var [entries, setEntries] = useState([])
-      var [tick, setTick] = useState(0)
-      var [summary, setSummary] = useState(null)
-      var [dismissedTurn, setDismissedTurn] = useState(0)
-      var [waitedTurn, setWaitedTurn] = useState(0)
-      var requested = useRef('')
-      var activeSession = useRef('')
-      var reportedBuckets = useRef({})
-      var reportedJobs = useRef({})
-      var lastJobProgressAt = useRef(0)
-      var jobLineCache = useRef({})
-      var [jobsSnapshot, setJobsSnapshot] = useState(null)
-      // 运行中这一行显示的进度摘要：直接取「会话回顾」里这一轮最新的一条。
-      var [progressNote, setProgressNote] = useState(null)
-      var [noteRevision, setNoteRevision] = useState(0)
-      var noteTicket = useRef(0)
-      // 上一条已经写下来的进度「记下的时刻」，用来在回到前台时判断漏没漏档。
-      var lastNoteAt = useRef(0)
-      // 窗口回到前台 / 页面恢复时 +1：触发一次「补一条」的机会，不等档位边界。
-      var [resumeTick, setResumeTick] = useState(0)
-      var resumeTickRef = useRef(0)
-      // /progress 失败（路由没加载、断网）后 30 秒再试一次；边界档可能已经过期，
-      // 那时的 Host 兜底会在轮次结束时补，运行中至少不静默丢。
-      var [progressRetryTick, setProgressRetryTick] = useState(0)
-      var progressRetryTimer = useRef(null)
-      // 展开只按轮次记：换轮、换会话都回到单行，不把上一条的长文本留在下一轮。
-      var [expandedTurn, setExpandedTurn] = useState(0)
-
-      useEffect(function () {
-        return function () {
-          if (progressRetryTimer.current !== null) clearTimeout(progressRetryTimer.current)
-        }
-      }, [])
-      function retryProgressSoon() {
-        if (progressRetryTimer.current !== null) clearTimeout(progressRetryTimer.current)
-        progressRetryTimer.current = setTimeout(function () {
-          progressRetryTimer.current = null
-          setProgressRetryTick(function (value) { return value + 1 })
-        }, 30000)
-      }
-
-      // 切换会话时清掉上一会话的摘要、静默标记和请求去重键。
-      useEffect(function () {
-        setEntries([])
-        setSummary(null)
-        setDismissedTurn(0)
-        setWaitedTurn(0)
-        setExpandedTurn(0)
-        requested.current = ''
-        activeSession.current = ''
-        reportedBuckets.current = {}
-        reportedJobs.current = {}
-        lastJobProgressAt.current = 0
-        jobLineCache.current = {}
-        setJobsSnapshot(null)
-        setProgressNote(null)
-        setNoteRevision(0)
-        noteTicket.current = 0
-        lastNoteAt.current = 0
-        resumeTickRef.current = 0
-        setResumeTick(0)
-      }, [sessionId])
-
-      // 只订阅事件窗口，不写会话。窗口由 Session Controller 维护。
-      useEffect(function () {
-        if (!sessionId || typeof readFeed !== 'function') {
-          activeSession.current = ''
-          setEntries([])
-          return undefined
-        }
-        var feed = null
-        try {
-          feed = readFeed(sessionId)
-        } catch (error) {
-          feed = null
-        }
-        if (!feed) {
-          activeSession.current = ''
-          setEntries([])
-          return undefined
-        }
-        activeSession.current = sessionId
-        function update() {
-          try {
-            var snapshot = feed.getSnapshot()
-            setEntries(snapshot && Array.isArray(snapshot.entries) ? snapshot.entries : [])
-          } catch (error) {
-            // 会话关闭时静默；下一次会话切换会重新订阅。
-          }
-        }
-        update()
-        return feed.subscribe(update)
-      }, [sessionId, readFeed, running])
-
-      // 后台任务：订阅客户端 jobs 服务的 roster，只看当前会话还在跑的任务。
-      // 服务缺失（旧版 DSH 或精简 composition）时这一段整体静默。
-      useEffect(function () {
-        if (!cfg.jobs || !sessionId || typeof readJobs !== 'function') {
-          setJobsSnapshot(null)
-          return undefined
-        }
-        var service = null
-        try {
-          service = readJobs()
-        } catch (error) {
-          service = null
-        }
-        if (!service || !service.state || typeof service.state.getSnapshot !== 'function') {
-          setJobsSnapshot(null)
-          return undefined
-        }
-        var stopped = false
-        var release = function () {}
-        if (typeof service.watchRows === 'function') {
-          try {
-            release = service.watchRows(sessionId) || release
-          } catch (error) {
-            release = function () {}
-          }
-        }
-        function update() {
-          if (stopped) return
-          try {
-            setJobsSnapshot(service.state.getSnapshot())
-          } catch (error) {
-            // 会话关闭时静默；下一次会话切换会重新订阅。
-          }
-        }
-        update()
-        var unsubscribe = typeof service.state.subscribe === 'function' ? service.state.subscribe(update) : function () {}
-        return function () {
-          stopped = true
-          unsubscribe()
-          release()
-        }
-      }, [sessionId, cfg.jobs, readJobs])
-
-      void tick
-      var nowMs = Date.now()
-      var view = deriveTurnView(entries, nowMs, { running: running })
-
-      var jobRows = jobsSnapshot && jobsSnapshot.rows ? jobsSnapshot.rows[sessionId] : null
-      var observedJobs = jobsSnapshot && jobsSnapshot.observed ? jobsSnapshot.observed : {}
-      var liveJobs = liveJobsOf(jobRows, nowMs)
-      for (var jobIndex = 0; jobIndex < liveJobs.length; jobIndex += 1) {
-        var observed = observedJobs[liveJobs[jobIndex].id]
-        var observedText = observed && typeof observed.text === 'string' ? observed.text : ''
-        // 观测文本只在有新输出时变长；按 (任务, 文本) 缓存最后一行，避免每秒重扫 100KB。
-        var cachedLine = jobLineCache.current[liveJobs[jobIndex].id]
-        if (!cachedLine || cachedLine.text !== observedText) {
-          cachedLine = {
-            text: observedText,
-            line: jobOutputLine(observedText, 100),
-            tail: jobOutputTail(observedText, 600, 6),
-          }
-          jobLineCache.current[liveJobs[jobIndex].id] = cachedLine
-        }
-        liveJobs[jobIndex].line = cachedLine.line
-        liveJobs[jobIndex].tail = cachedLine.tail
-        liveJobs[jobIndex].gapBefore = Boolean(observed && observed.gapBefore)
-      }
-      var liveJobIds = liveJobs.map(function (job) { return job.id }).join(',')
-
-      // 打开观测流：同一任务被面板和这里同时观看时由服务合并成一条流。
-      useEffect(function () {
-        if (!cfg.jobs || !sessionId || liveJobIds === '' || typeof readJobs !== 'function') return undefined
-        var service = null
-        try {
-          service = readJobs()
-        } catch (error) {
-          service = null
-        }
-        if (!service || typeof service.observe !== 'function') return undefined
-        var ids = liveJobIds.split(',')
-        var releases = []
-        for (var observerIndex = 0; observerIndex < ids.length; observerIndex += 1) {
-          try {
-            releases.push(service.observe(sessionId, ids[observerIndex]))
-          } catch (error) {
-            // 单个任务观测失败不影响整行；roster 仍然能显示状态。
-          }
-        }
-        return function () {
-          for (var releaseIndex = 0; releaseIndex < releases.length; releaseIndex += 1) {
-            try {
-              releases[releaseIndex]()
-            } catch (error) {
-              // 释放失败不该打断卸载。
-            }
-          }
-        }
-      }, [liveJobIds, sessionId, cfg.jobs, readJobs])
-
-      // 回到前台 / 页面恢复：真正的补记在下面那条 effect 里做，这里只负责叫醒它。
-      useEffect(function () {
-        var bump = function () {
-          if (typeof document !== 'undefined' && document && document.visibilityState && document.visibilityState !== 'visible') return
-          resumeTickRef.current += 1
-          setResumeTick(resumeTickRef.current)
-        }
-        var onDoc = typeof document !== 'undefined' && document && typeof document.addEventListener === 'function'
-        var onWin = typeof window !== 'undefined' && window && typeof window.addEventListener === 'function'
-        if (onDoc) document.addEventListener('visibilitychange', bump)
-        if (onWin) {
-          window.addEventListener('focus', bump)
-          window.addEventListener('pageshow', bump)
-        }
-        return function () {
-          if (onDoc) document.removeEventListener('visibilitychange', bump)
-          if (onWin) {
-            window.removeEventListener('focus', bump)
-            window.removeEventListener('pageshow', bump)
-          }
-        }
-      }, [])
-
-      // 运行中、或后台任务还在跑时每秒刷新耗时；事件窗口本身不保证每秒都有事件。
-      useEffect(function () {
-        if (!view.running && liveJobIds === '') return undefined
-        var timer = setInterval(function () {
-          setTick(function (value) { return value + 1 })
-        }, 1000)
-        return function () { clearInterval(timer) }
-      }, [view.running, view.turn, liveJobIds])
-
-      // 两种情况分开：`stalled` 只表示「没有任何事件」（真卡住）；`due` 表示
-      // 「跑够久了还没给用户正文回复」，即使工具一直在动也算。
-      // 等用户回答 / 等审批时不算「无新输出」：那不是在卡住，是在等人。
-      // 行上的锚点/档位也用校正后的 view；否则刷新后计算到的「该不该记」会晚一整段。
-      var effectiveView = progressViewOf(view, progressNote)
-      var stalled = Boolean(effectiveView.running && cfg.progress && !effectiveView.awaiting && view.silenceMs >= cfg.stallMs)
-      var due = Boolean(effectiveView.running && cfg.progress && effectiveView.quietMs >= cfg.stallMs)
-      useEffect(function () {
-        if (!due) return
-        setWaitedTurn(function (current) { return current === view.turn ? current : view.turn })
-      }, [due, view.turn])
-      var stickyProgress = due || (view.running && waitedTurn === view.turn)
-      var progressWindow = effectiveView.running && cfg.progress ? progressWindowOf(effectiveView.quietMs, cfg.stallMs) : null
-      var progressBucket = progressWindow === null ? 0 : progressWindow.bucket
-
-      // 运行中的这一行直接显示「会话回顾」里的进度摘要：Host 按时间窗用便宜模型
-      // 写好一条，和面板里看到的一致。本地从事件窗口拼的粗摘要会把思考碎片里的
-      // 代码片段（`(available == null ?`）带上屏，所以只认已经存下来的正文。
-      // 记完新的一条后 noteRevision 会让这里重读，模型刚写完的那一条立刻上屏。
-      useEffect(function () {
-        if (!sessionId || !cfg.progress || !running) return undefined
-        var ticket = noteTicket.current + 1
-        noteTicket.current = ticket
-        var stopped = false
-        requestRecapHistory(sessionId).then(function (result) {
-          if (stopped || ticket !== noteTicket.current) return
-          // 读失败就沿用上一条，别把已经显示的进展抹掉。
-          if (!result || result.error === true) return
-          var hit = latestProgressNote(result.items, view.turn)
-          if (hit !== null && typeof hit.at === 'number' && hit.at > 0) lastNoteAt.current = hit.at
-          setProgressNote(hit)
-        }).catch(function () {
-          // 读不到就先留着上一条；面板会给读取失败的原因。
-        })
-        return function () { stopped = true }
-      // progressBucket 也在依赖里：页面在前台时 Host 的兜底条目也要能上屏，
-      // 不能只等客户端自己写完那一条。
-      }, [sessionId, cfg.progress, running, view.turn, noteRevision, progressBucket])
-
-      // Host 兜底是在档尾 + grace 之后才写，档位变化的瞬间读历史还看不到它。
-      // 运行中每 30 秒叫醒上面那条读取 effect，和面板的 30 秒刷新同拍；
-      // 否则面板已有新条目，行上还停在上一档，甚至误报「已 N 分没更新」。
-      useEffect(function () {
-        if (!sessionId || !cfg.progress || !running) return undefined
-        var timer = setInterval(function () {
-          setNoteRevision(function (value) { return value + 1 })
-        }, 30000)
-        return function () { clearInterval(timer) }
-      }, [sessionId, cfg.progress, running])
-
-      // 超过一个间隔还没回复，就往「会话回顾」记一条进度；同一轮同一次等待同一档只发一次。
-      // 只记「刚跨过去」的档位：切回会话、刷新、从休眠唤醒时，当前档位常常已经
-      // 过了一大半，这时补记一条，下一条边界几十秒后就跟上，看起来像两条只隔 1 分钟。
-      useEffect(function () {
-        if (!sessionId) return
-        var plan = progressDueOf(effectiveView, cfg, reportedBuckets.current)
-        // 正常档位没到、但页面刚从后台回来且确实漏了一档：补一条，别让人干等到
-        // 下一个边界（挂起一小时后再等 10 分钟，行上还停着一小时前的进度）。
-        var catchUp = plan === null
-          ? progressCatchUpOf(effectiveView, cfg, reportedBuckets.current, lastNoteAt.current, nowMs)
-          : null
-        var chosen = plan === null ? catchUp : plan
-        if (chosen === null) return
-        var snapshot = progressEntryOf(view, cfg, t, entries, activeUiLang(), { catchUp: catchUp !== null, historyEntry: progressNote })
-        // 这一档里一个事件都没有（在等用户回答、在等审批、或长命令没吐字）就不记：
-        // 之前会每 10 分钟写一条「这段时间没有新输出」，人不在这边时全是噪音。
-        if (!snapshot || snapshot.events === 0) return
-        reportedBuckets.current[chosen.key] = true
-        requestProgress(sessionId, snapshot).then(function (ok) {
-          if (!ok) {
-            delete reportedBuckets.current[chosen.key]
-            retryProgressSoon()
-            return
-          }
-          // 这一条已经写完（模型摘要也生成好了），重读一次让最新进展上屏。
-          setNoteRevision(function (value) { return value + 1 })
-        }).catch(function () {
-          delete reportedBuckets.current[chosen.key]
-          retryProgressSoon()
-        })
-        // progressNote：整页刷新后历史要晚一拍才读到，补记得等它把 lastNoteAt 填上；
-        // 值变了才会重跑这条 effect，没漏档时 progressDueOf / progressCatchUpOf 都会先拦住。
-      }, [progressBucket, sessionId, view.turn, view.lastReplyAt, resumeTick, progressNote, progressRetryTick])
-
-      // 后台任务有活动时，按同一间隔往「会话回顾」写一条进度：
-      // 读它的最新一行输出，按任务起点分档，同一次运行同一档只写一次。
-      // 只在新输出到达时触发 —— 任务安静时不做任何事。
-      var jobsActivityKey = liveJobs.map(function (job) {
-        return job.id + ':' + job.outputTotal + ':' + job.line
-      }).join('|')
-      useEffect(function () {
-        if (!sessionId || liveJobs.length === 0) return
-        var now = Date.now()
-        if (!jobProgressDueOf(view, cfg, now, lastJobProgressAt.current)) return
-        // 观测流可能比 roster 晚到；还没有任何一行输出或进度时不写，避免第一条
-        // 记成「还没有输出」。等第一帧输出到了再补这一条。
-        var hasSomething = false
-        for (var checkIndex = 0; checkIndex < liveJobs.length; checkIndex += 1) {
-          if (liveJobs[checkIndex].line !== '' || liveJobs[checkIndex].progress !== '') {
-            hasSomething = true
-            break
-          }
-        }
-        if (!hasSomething) return
-        // 任务可能从更早的轮次开始；用它的起点找 origin turn，目标/轮次都挂那里，
-        // 不能拿「当前轮」冒充，否则跨轮任务会被拆组、摘要也会解释错目标。
-        var jobStart = 0
-        for (var startIndex = 0; startIndex < liveJobs.length; startIndex += 1) {
-          if (liveJobs[startIndex].startedAt > 0 && (jobStart === 0 || liveJobs[startIndex].startedAt < jobStart)) jobStart = liveJobs[startIndex].startedAt
-        }
-        var jobTurn = jobStart > 0 ? turnAtTime(entries, jobStart) : 0
-        if (jobTurn < 1) jobTurn = view.turn
-        var jobStartedAt = turnStartedAtOf(entries, jobTurn) || view.startedAt
-        var entry = jobProgressEntryOf(liveJobs, view, cfg, t, activeUiLang(), now, turnGoalOf(entries, jobTurn), jobTurn, jobStartedAt)
-        if (entry === null) return
-        var key = entry.turn + ':' + entry.anchor + ':' + entry.bucket
-        if (reportedJobs.current[key] === true) return
-        reportedJobs.current[key] = true
-        lastJobProgressAt.current = now
-        requestProgress(sessionId, entry).then(function (ok) {
-          if (!ok) {
-            delete reportedJobs.current[key]
-            lastJobProgressAt.current = 0
-            retryProgressSoon()
-          }
-        }).catch(function () {
-          delete reportedJobs.current[key]
-          lastJobProgressAt.current = 0
-          retryProgressSoon()
-        })
-      }, [jobsActivityKey, sessionId, view.turn, view.running, view.awaiting, cfg.jobs, cfg.progress, cfg.stallMs, progressRetryTick])
-
-      // 轮次结束后去 Host 要一次语义摘要。Host 侧按 minTurns / cooldown /
-      // similarity 决定是否真的调用模型；这里只按轮次去重。
-      useEffect(function () {
-        if (!cfg.summary) {
-          setSummary(null)
-          requested.current = ''
-          return undefined
-        }
-        if (!sessionId || running || view.turn === 0) return undefined
-        if (activeSession.current !== sessionId) return undefined
-        var key = sessionId + ':' + view.turn
-        if (requested.current === key) return undefined
-        requested.current = key
-        // 不在下一轮开始时 abort：上一轮的摘要还在 Host 侧生成，取消会让
-        // 它既不出现在这一行，也永远进不了「会话回顾」，上一轮就丢了记录。
-        requestRecap(sessionId, view.turn).then(function (recap) {
-          if (activeSession.current !== sessionId) return
-          var text = formatRecap(recap, t)
-          if (text === '') return
-          // 上一轮的请求可能比新一轮晚回来；不要让旧摘要覆盖已经拿到的新摘要。
-          var base = {
-            text: text,
-            turn: view.turn,
-            reply: typeof recap.assistant === 'string' ? recap.assistant : '',
-            question: typeof recap.question === 'string' ? recap.question : '',
-          }
-          setSummary(function (previous) {
-            if (previous !== null && typeof previous.turn === 'number' && previous.turn > view.turn) return previous
-            return base
-          })
-          // 面板的「回复」取的是历史里这一轮记下的那条；摘要接口沿用了上一轮
-          // 文字时，带回来的 assistant 可能属于上一轮。以历史为准，同一次复用。
-          requestRecapHistory(sessionId).then(function (result) {
-            if (activeSession.current !== sessionId) return
-            if (!result || result.error === true) return
-            var hit = latestTurnReply(result.items, view.turn)
-            if (hit === null) return
-            setSummary(function (previous) {
-              if (previous === null || previous.turn !== view.turn) return previous
-              return { text: previous.text, turn: previous.turn, reply: hit.reply, question: hit.question }
-            })
-          }).catch(function () {
-            // 读不到就沿用 recap 自带的那份；不打扰主任务。
-          })
-        }).catch(function () {
-          // 摘要失败时静默：本地三种信息仍然可用，不打扰主任务。
-        })
-      }, [cfg.summary, sessionId, running, view.turn])
-
-      if (!sessionId) return null
-
-      // 运行中先展示本地活动；语义摘要只在上一条轮次结束后出现，避免把旧摘要说成这一轮。
-      var visibleSummary = summary !== null && summary.turn === view.turn && !running ? summary : null
-      var hasLiveJobs = liveJobs.length > 0
-      // 跑久了还没回复时，这一行显示「会话回顾」里这一轮最新一条进度摘要。
-      var noteText = view.running && progressNote !== null && progressNote.turn === view.turn ? progressNoteText(progressNote) : ''
-      // 行上显示的是「最后一条已经写下来的进度」；它可能已经过期很久（页面挂起时
-      // 不会再写），这时必须说清楚，否则时间点会被当成当前状态。
-      var noteStaleMs = noteText === '' ? 0 : progressNoteStaleMs(progressNote, nowMs, cfg.stallMs, view.awaiting)
-      var segments = buildTurnSegments(view, cfg, t, visibleSummary, liveJobs, noteText, noteStaleMs)
-      // 可见性可以「钉住」，状态永远用实时静默判断，避免恢复输出后还显示无新输出。
-      var status = cfg.progress ? turnStatusInfo(view, t, stalled) : null
-      var showRunning = (view.running && (cfg.activity || (cfg.progress && stickyProgress))) || hasLiveJobs
-      // 完成态只在三种情况下出现：有摘要、用户开了活动流水、或这一轮曾经无新输出。
-      // 普通轮次结束后不常驻一条「已完成」，否则又变回噪音。
-      var showCompleted = (!view.running && ((cfg.summary && visibleSummary !== null) || cfg.activity || (cfg.progress && waitedTurn === view.turn))) || hasLiveJobs
-      // 后台任务还在跑时，即使本轮已经结束也保留这一行，让人不用回来问「跑完没」。
-      if ((view.turn === 0 && !hasLiveJobs) || (!showRunning && !showCompleted)) return null
-      // 没有可说的内容（活动流水还没开始、进度也关掉）时不只留一个空点。
-      if ((segments.length === 0 && (status === null || status.label === '')) || dismissedTurn === view.turn) return null
-
-      var progressInterval = formatDuration(cfg.stallMs, t)
-      var progressHint = trf(t, 'turn.progressHint', { duration: progressInterval }, '每 ' + progressInterval + ' 在「会话回顾」记一条进度')
-
-      // 展开：长文本从单行里挪到下面的详情块，单行只留状态和短片段。
-      // 同一段话在行里被截一次、在下面又完整出现一次，等于又说两遍。
-      // 「这一轮的要求」就是你刚发的那句话，展开后再抄一遍没有新信息，去掉；
-      // 换成同一份回顾里的「回复」——那一轮到底说了什么、现在是什么情况。
-      // note 可能是 Host 写的整段摘要（最长 500 字），单行只放得下截断版；
-      // 当成可展开片段，展开后完整读，和摘要/后台任务/动作一致。
-      var wideKeys = { note: true, summary: true, jobs: true, activity: true }
-      var expanded = view.turn > 0 && expandedTurn === view.turn
-      var detailSegments = expanded ? segments.filter(function (segment) { return wideKeys[segment.key] === true }) : []
-      var inlineSegments = expanded
-        ? segments.filter(function (segment) { return wideKeys[segment.key] !== true })
-        : segments
-
-      // 悬浮提示只描述真正显示出来的那一行；展开后长文本已经在下面的块里。
-      var titleParts = status !== null && status.label !== '' ? [status.label] : []
-      var fullTitle = titleParts.concat(inlineSegments.map(function (segment) { return segment.text })).join(RECAP_SEP)
-      var detailLines = []
-      if (expanded) {
-        // 回复和摘要来自同一次 recap 请求：摘要是那一行「现在到哪」，
-        // 回复是它背后更完整的原话，不再单独取一次。
-        if (visibleSummary !== null && typeof visibleSummary.reply === 'string' && visibleSummary.reply !== '') {
-          detailLines.push({ key: 'reply', label: tr(t, 'panel.recapReply', '回复'), text: visibleSummary.reply })
-        } else if (visibleSummary !== null && typeof visibleSummary.question === 'string' && visibleSummary.question !== '') {
-          detailLines.push({ key: 'question', label: tr(t, 'panel.recapQuestion', '待回答'), text: visibleSummary.question })
-        }
-        if (visibleSummary !== null && typeof visibleSummary.text === 'string' && visibleSummary.text !== '') {
-          detailLines.push({ key: 'summary', label: tr(t, 'turn.detailSummary', '摘要'), text: visibleSummary.text })
-        }
-        for (var detailIndex = 0; detailIndex < detailSegments.length; detailIndex += 1) {
-          var detail = detailSegments[detailIndex]
-          if (detail.key !== 'note' && detail.key !== 'jobs' && detail.key !== 'activity') continue
-          var detailLabel = detail.key === 'jobs'
-            ? tr(t, 'turn.detailJobs', '后台任务')
-            : detail.key === 'note'
-              ? tr(t, 'panel.recapTagProgress', '进度')
-              : tr(t, 'turn.detailActivity', '动作')
-          detailLines.push({ key: detail.key, label: detailLabel, text: detail.text })
-        }
-      }
-      // 有可以展开的长文本时才给按钮：没有要求、摘要、后台任务或流水时展开是空操作。
-      var canExpand = expanded ? detailLines.length > 0 : segments.some(function (segment) { return wideKeys[segment.key] === true })
-      var detailId = 'wdxt-detail-' + view.turn
-
-      var children = [h(PluginStyles, { key: 'style', scope: 'turn-line' })]
-      // 运行中只剩一个状态点，没有会变词的 live region；异常态和结束态才播报
-      // （无新输出 / 等你回答 / 待批准 / 出错 / 已完成…）。
-      if (status !== null) children.push(h(StatusChip, { key: 'status', kind: status.kind, label: status.label, live: status.label !== '', t: t }))
-      for (var index = 0; index < inlineSegments.length; index += 1) {
-        if (index > 0) children.push(h('span', { key: 'sep' + index, className: 'wdxt-sep' }, '·'))
-        if (inlineSegments[index].key === 'meta') {
-          children.push(metaSegmentNode(inlineSegments[index]))
-          continue
-        }
-        children.push(h('span', {
-          key: inlineSegments[index].key,
-          className: 'wdxt-seg ' + inlineSegments[index].className,
-          title: typeof inlineSegments[index].title === 'string'
-            ? inlineSegments[index].title
-            : (inlineSegments[index].key === 'note' ? inlineSegments[index].text : (inlineSegments[index].key === 'progress' ? progressHint : undefined)),
-        }, inlineSegments[index].text))
-      }
-      // 操作键固定在第一行最右侧：正文变短（展开后长文本挪走）时也不要往左跑，
-      // 否则同一个按钮在展开 / 收起两个状态下换位置，找不到。
-      var actions = []
-      if (canExpand) {
-        actions.push(h('button', {
-          key: 'expand',
-          type: 'button',
-          className: 'wdxt-expand',
-          title: tr(t, expanded ? 'turn.collapse' : 'turn.expand', expanded ? '收起完整内容' : '展开完整内容'),
-          'aria-label': tr(t, expanded ? 'turn.collapse' : 'turn.expand', expanded ? '收起完整内容' : '展开完整内容'),
-          'aria-expanded': expanded,
-          'aria-controls': expanded ? detailId : undefined,
-          onClick: function () { setExpandedTurn(expanded ? 0 : view.turn) },
-        }, h('svg', {
-          key: 'chevron',
-          width: 14,
-          height: 14,
-          viewBox: '0 0 16 16',
-          fill: 'none',
-          'aria-hidden': 'true',
-          focusable: 'false',
-        }, h('path', {
-          key: 'path',
-          // 和「›」同一套 45° 箭头：转 90° 朝上 / 朝下，粗细和视觉尺寸一致。
-          d: expanded ? 'M3.4 10.2 8 5.8 12.6 10.2' : 'M3.4 5.8 8 10.2 12.6 5.8',
-          stroke: 'currentColor',
-          strokeWidth: 1.4,
-          strokeLinecap: 'round',
-        }))))
-      }
-      if (typeof openProgress === 'function') {
-        actions.push(h('button', {
-          key: 'open',
-          type: 'button',
-          className: 'wdxt-open',
-          title: tr(t, 'progress.open', '在会话回顾里查看这一轮'),
-          'aria-label': tr(t, 'progress.open', '在会话回顾里查看这一轮'),
-          onClick: function () { openProgress(view.turn) },
-        }, h('svg', {
-          key: 'chevron',
-          width: 14,
-          height: 14,
-          viewBox: '0 0 16 16',
-          fill: 'none',
-          'aria-hidden': 'true',
-          focusable: 'false',
-        }, h('path', {
-          key: 'path',
-          d: 'M5.8 3.4 10.2 8l-4.4 4.6',
-          stroke: 'currentColor',
-          strokeWidth: 1.4,
-          strokeLinecap: 'round',
-        }))))
-      }
-      actions.push(h('button', {
-        key: 'close',
-        type: 'button',
-        className: 'wdxt-close',
-        title: tr(t, 'turn.dismiss', '本轮不再显示这一行'),
-        'aria-label': tr(t, 'turn.dismiss', '本轮不再显示这一行'),
-        onClick: function () { setDismissedTurn(view.turn) },
-      }, '×'))
-      children.push(h('span', { key: 'actions', className: 'wdxt-actions' }, actions))
-
-      return h('div', { className: 'wdxt-root', 'data-wdx-turn-line': true, 'data-placement': 'above', 'data-expanded': expanded ? 'true' : 'false' }, [
-        h('div', {
-          className: 'wdxt-row',
-          title: fullTitle,
-          'data-state': view.running ? (view.awaiting ? 'waiting' : (stalled ? 'stalled' : 'running')) : (hasLiveJobs ? 'running' : view.status),
-        }, children),
-        expanded && detailLines.length > 0
-          ? h('div', { key: 'detail', id: detailId, className: 'wdxt-detail' }, detailLines.map(function (line) {
-              return h('p', { key: line.key, className: 'wdxt-detailLine' }, [
-                h('span', { key: 'label', className: 'wdxt-detailLabel' }, line.label),
-                h('span', { key: 'text', className: 'wdxt-detailText' }, line.text),
-              ])
-            }))
-          : null,
-      ])
-    }
 
     // --------------------------------------------------------------- relief
 
     /**
      * WDX Relief 的右侧栏页面。
      *
-     * 两个 Tab：会话回顾（摘要 + 进度 + 待跟进）和旁问；
-     * 待跟进不再跨会话，而是落在当前会话最新一轮的「待跟进」标记上。
+     * 两个 Tab：旁问和日志。
      */
 
     var RELIEF_TAB = 'wdx-relief'
@@ -3710,765 +1350,6 @@ window.__ModuleLoader__.load({
         }
       }
       return ''
-    }
-
-    /**
-     * 会话回顾历史：每次真正生成过一条 recap 就留一条，关掉 composer 上那行之后
-     * 仍然可以在这里回看。只读本地记录，不重新生成。
-     */
-    /** 摘要/回复里以「下一步 / 需要你 / 等你」开头时，视为这一轮留给用户的待跟进。 */
-    var RECAP_NEXT_STEP_RE = /^(下一步|接下来|还需要|需要你|需要您|等你|请你|请您|next step|you need|please|waiting for)/iu
-
-    function recapEntryTime(item) {
-      return typeof item.at === 'number' ? item.at : 0
-    }
-
-    /** 进度记录带 elapsedMs，可以反推出这一轮的开始时间；摘要只能取记录时间。 */
-    function recapEntryStart(item) {
-      var at = recapEntryTime(item)
-      if (item.kind === 'progress' && typeof item.elapsedMs === 'number' && item.elapsedMs > 0) {
-        return Math.max(0, at - item.elapsedMs)
-      }
-      return at
-    }
-
-    /**
-     * 按轮次分组：同一轮的进度快照和摘要放在一起。
-     * 组按轮次排序（后台任务可能跨很多小时，按最后时间排会把旧轮次浮上来），
-     * order 为 desc 时反转；组内按时间排序，方向与组一致。
-     * 旧记录没有 turn 时归到「更早的记录」。
-     */
-    function groupRecapEntries(items, order) {
-      var groups = []
-      var byKey = new Map()
-      for (var index = 0; index < items.length; index += 1) {
-        var item = items[index]
-        var hasTurn = typeof item.turn === 'number'
-        var isJob = item.kind === 'progress' && typeof item.jobId === 'string' && item.jobId !== ''
-        var key = isJob ? 'j:' + item.jobId : (hasTurn ? 't:' + item.turn : 'u')
-        var group = byKey.get(key)
-        if (group === undefined) {
-          group = { key: key, turn: hasTurn ? item.turn : null, entries: [], firstAt: 0, lastAt: 0, isJob: isJob, jobName: '' }
-          byKey.set(key, group)
-          groups.push(group)
-        }
-        if (isJob && group.jobName === '' && typeof item.jobName === 'string' && item.jobName !== '') {
-          group.jobName = item.jobName
-        }
-        group.entries.push(item)
-        var at = recapEntryTime(item)
-        var start = recapEntryStart(item)
-        if (group.firstAt === 0 || start < group.firstAt) group.firstAt = start
-        if (at > group.lastAt) group.lastAt = at
-      }
-      // 后台任务单独成组（按 jobId），轮次组按轮次排序：任务可能跨很多轮跑，
-      // 混进轮次组会把「第 44 轮」拖到第 46 轮后面，轮次看起来是倒序。
-      // 「最新在前」时任务组放最前（最近有动静的任务最靠前），轮次组按轮次从大到小；
-      // 「最早在前」时轮次组从小到大，任务组放其后（按时间正序）。
-      var jobGroups = groups.filter(function (group) { return group.isJob === true })
-      var turnGroups = groups.filter(function (group) { return group.isJob !== true && group.key !== 'u' })
-      var unknown = groups.filter(function (group) { return group.key === 'u' })
-      turnGroups.sort(function (left, right) { return left.turn - right.turn })
-      jobGroups.sort(function (left, right) { return (left.lastAt || 0) - (right.lastAt || 0) })
-      if (order === 'desc') {
-        turnGroups.reverse()
-        jobGroups.reverse()
-        groups = jobGroups.concat(turnGroups).concat(unknown)
-      } else {
-        groups = turnGroups.concat(jobGroups).concat(unknown)
-      }
-      for (var cursor = 0; cursor < groups.length; cursor += 1) {
-        groups[cursor].entries.sort(function (left, right) { return recapEntryTime(left) - recapEntryTime(right) })
-        if (order === 'desc') groups[cursor].entries.reverse()
-      }
-      return groups
-    }
-
-    function recapItemKey(item) {
-      if (item.kind === 'progress') return 'p:' + item.seq + ':' + item.turn + ':' + (item.anchor || 0) + ':' + item.bucket
-      if (item.kind === 'advisor') return 'a:' + item.seq + ':' + item.turn + ':' + item.step
-      return 's:' + item.seq
-    }
-
-    /**
-     * 「审阅」条目里同一轮连续给出完全相同的建议时，只留最新一条并在行上标 ×N；
-     * 不同建议会断开，进度/摘要等非审阅条目不影响审阅的连续性（也不被删掉）。
-     * 调用方按轮分组，所以不会跨轮合并。返回的是显示顺序的新数组，代表条目上带
-     * `foldCount` / `foldFirstStep` / `foldLastStep`；原始记录仍在 Host 和详情里。
-     */
-    function foldReviewAdvice(entries) {
-      var list = Array.isArray(entries) ? entries : []
-      // 每次重算先清掉旧的折标记：筛选/排序切换后，同一条可能不再是“最新”。
-      for (var resetIndex = 0; resetIndex < list.length; resetIndex += 1) {
-        var resetItem = list[resetIndex]
-        if (!resetItem || resetItem.kind !== 'advisor') continue
-        delete resetItem.foldCount
-        delete resetItem.foldFirstStep
-        delete resetItem.foldLastStep
-      }
-      var groups = []
-      var current = null
-      for (var index = 0; index < list.length; index += 1) {
-        var item = list[index]
-        if (!item || item.kind !== 'advisor') continue
-        var text = typeof item.summary === 'string' ? item.summary.trim() : ''
-        if (text === '') { current = null; continue }
-        if (current !== null && current.text === text) {
-          current.items.push(item)
-        } else {
-          current = { text: text, items: [item] }
-          groups.push(current)
-        }
-      }
-      var drop = {}
-      for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
-        var group = groups[groupIndex]
-        if (group.items.length < 2) continue
-        var latest = group.items[0]
-        var firstStep = group.items[0].step || 0
-        var lastStep = firstStep
-        for (var memberIndex = 0; memberIndex < group.items.length; memberIndex += 1) {
-          var member = group.items[memberIndex]
-          var at = typeof member.at === 'number' ? member.at : 0
-          var latestAt = typeof latest.at === 'number' ? latest.at : 0
-          if (at > latestAt || (at === latestAt && (member.step || 0) > (latest.step || 0))) latest = member
-          var step = member.step || 0
-          if (firstStep === 0 || (step > 0 && step < firstStep)) firstStep = step
-          if (step > lastStep) lastStep = step
-        }
-        latest.foldCount = group.items.length
-        latest.foldFirstStep = firstStep
-        latest.foldLastStep = lastStep
-        for (var dropIndex = 0; dropIndex < group.items.length; dropIndex += 1) {
-          if (group.items[dropIndex] !== latest) drop[recapItemKey(group.items[dropIndex])] = true
-        }
-      }
-      return list.filter(function (item) { return drop[recapItemKey(item)] !== true })
-    }
-
-    function recapGroupTime(group, t) {
-      var last = formatRecapTime(group.lastAt)
-      if (last === '') return ''
-      // 组里混着后台任务时，跨度是任务运行时长而不是这一轮本身的时长，别混用同一个说法。
-      if (group.isJob === true) {
-        var jobElapsed = 0
-        for (var index = 0; index < group.entries.length; index += 1) {
-          var item = group.entries[index]
-          if (item.kind !== 'progress' || typeof item.jobId !== 'string' || item.jobId === '') continue
-          if (typeof item.elapsedMs === 'number' && item.elapsedMs > jobElapsed) jobElapsed = item.elapsedMs
-        }
-        if (jobElapsed > 0) {
-          var jobDuration = formatDuration(jobElapsed, t)
-          return trf(t, 'panel.recapGroupJobTime', { time: last, duration: jobDuration }, last + ' · 任务已运行 ' + jobDuration)
-        }
-      }
-      var span = group.lastAt - group.firstAt
-      if (!(span > 0)) return last
-      return trf(t, 'panel.recapGroupSpan', { time: last, duration: formatDuration(span, t) }, last + ' · 用时 ' + formatDuration(span, t))
-    }
-
-    /** 类型筛选的合法值；默认只看摘要和进度。 */
-    var RECAP_KINDS = ['summary', 'progress', 'pending', 'review']
-
-    /** 把外部传入的筛选值规整成 kinds 数组：只认合法值，空数组退回默认。 */
-    function normalizeKinds(value) {
-      var list = Array.isArray(value) ? value : (typeof value === 'string' && value !== '' ? [value] : [])
-      var kinds = list.filter(function (item) { return RECAP_KINDS.indexOf(item) !== -1 })
-      return kinds.length === 0 ? ['summary', 'progress'] : kinds
-    }
-
-    /** 空列表提示只承诺当前开关真的会产出什么，避免关掉功能后还提示「聊一轮就会出现」。 */
-    function recapEmptyText(summaryEnabled, progressEnabled, t) {
-      if (!summaryEnabled && !progressEnabled) return tr(t, 'panel.recapEmptyOff', '语义摘要和实时进度都已关闭；在插件设置里打开一个后才会记录')
-      if (summaryEnabled && !progressEnabled) return tr(t, 'panel.recapEmptySummary', '还没有摘要；聊过一轮后会出现')
-      if (!summaryEnabled && progressEnabled) return tr(t, 'panel.recapEmptyProgress', '还没有进度记录；一轮跑久了还没给你回复时会出现')
-      return tr(t, 'panel.recapEmpty', '还没有生成过摘要或进度记录；聊过一轮，或一轮跑久了还没回复时就会出现')
-    }
-
-    /** 「待跟进」筛选按轮次计数，和按条计数的摘要 / 进度分开标注单位。 */
-    function pendingCountLabel(count, t) {
-      if (count === 1) return trf(t, 'panel.recapPendingCountOne', { count: count }, count + ' 轮')
-      return trf(t, 'panel.recapPendingCount', { count: count }, count + ' 轮')
-    }
-
-    function latestRecordedTurn(entries) {
-      var list = Array.isArray(entries) ? entries : []
-      for (var index = list.length - 1; index >= 0; index -= 1) {
-        var event = eventOf(list[index])
-        if (event && event.type === 'turn/start') return eventTurn(event)
-      }
-      return 0
-    }
-
-    /**
-     * 当前会话的最新轮次，用来判断「待跟进」是否真的属于最后这一轮。
-     * 历史里最大的 turn 可能落后于刚结束、但摘要没写进历史的一轮，不能只看历史。
-     */
-    function useCurrentTurn(readFeed, sessionId) {
-      var [turn, setTurn] = useState(0)
-      useEffect(function () {
-        if (!sessionId || typeof readFeed !== 'function') {
-          setTurn(0)
-          return undefined
-        }
-        var feed = null
-        try {
-          feed = readFeed(sessionId)
-        } catch (error) {
-          feed = null
-        }
-        if (!feed) {
-          setTurn(0)
-          return undefined
-        }
-        function update() {
-          try {
-            var snapshot = feed.getSnapshot()
-            setTurn(latestRecordedTurn(snapshot && Array.isArray(snapshot.entries) ? snapshot.entries : []))
-          } catch (error) {
-            // 会话关闭时静默。
-          }
-        }
-        update()
-        return feed.subscribe(update)
-      }, [sessionId, readFeed])
-      return turn
-    }
-
-    /**
-     * 会话回顾：摘要和进度快照按轮次分组，组可折叠；支持最新在前 / 最早在前。
-     * 只读本地记录，不重新生成；打开期间每 30 秒静默刷新一次。
-     */
-    function RecapHistorySection(props) {
-      var sessionId = props.sessionId
-      var t = props.t
-      var initialFilter = props.initialFilter
-      var initialFilterRevision = props.initialFilterRevision
-      var initialOrder = props.initialOrder
-      var running = props.running === true
-      var summaryEnabled = props.summaryEnabled !== false
-      var progressEnabled = props.progressEnabled !== false
-      var currentTurn = typeof props.currentTurn === 'number' ? props.currentTurn : 0
-      var configuredPendingTurns = Number(props.pendingTurns)
-      var pendingTurns = Number.isFinite(configuredPendingTurns) ? Math.max(1, Math.min(20, Math.round(configuredPendingTurns))) : 3
-      var jumpTurn = typeof props.jumpTurn === 'number' && props.jumpTurn > 0 ? props.jumpTurn : 0
-      var jumpRevision = typeof props.jumpRevision === 'number' ? props.jumpRevision : 0
-      var [state, setState] = useState({ status: 'loading', items: [] })
-      var [kinds, setKinds] = useState(normalizeKinds(initialFilter))
-      var [order, setOrder] = useState(initialOrder === 'asc' ? 'asc' : 'desc')
-      var [openKey, setOpenKey] = useState(null)
-      var [openTurn, setOpenTurn] = useState(undefined)
-      var controllerRef = useRef(null)
-      var pendingRef = useRef(false)
-      var rootRef = useRef(null)
-      var scrolledJumpRef = useRef(0)
-
-      function load(silent) {
-        if (!sessionId) {
-          if (!silent) setState({ status: 'empty', items: [] })
-          return
-        }
-        // 自动轮询不打断正在进行的手动加载，避免把 loading 状态卡住。
-        if (silent && pendingRef.current) return
-        if (controllerRef.current) controllerRef.current.abort()
-        var controller = new AbortController()
-        controllerRef.current = controller
-        pendingRef.current = true
-        if (!silent) setState({ status: 'loading', items: [] })
-        requestRecapHistory(sessionId, controller.signal).then(function (result) {
-          pendingRef.current = false
-          if (controller.signal.aborted) return
-          if (result.error) {
-            if (!silent) setState({ status: 'error', items: [], code: result.code || '' })
-            return
-          }
-          var items = result.items || []
-          setState({ status: items.length === 0 ? 'empty' : 'ready', items: items })
-        }).catch(function () {
-          pendingRef.current = false
-          if (!controller.signal.aborted && !silent) setState({ status: 'error', items: [] })
-        })
-      }
-
-      useEffect(function () {
-        load(false)
-        var timer = setInterval(function () { load(true) }, 30000)
-        return function () {
-          clearInterval(timer)
-          if (controllerRef.current) controllerRef.current.abort()
-        }
-      }, [sessionId])
-
-      useEffect(function () {
-        // 父级传的是 kinds 数组（'summary'/'progress'/'pending'/'review'），
-        // 也可能传单个字符串；两种都规整。之前只认字符串，数组永远被跳过，
-        // 从行上「›」跳进来时面板还停在旧筛选，目标轮直接被隐藏。
-        if (initialFilter === undefined || initialFilter === null) return
-        setKinds(normalizeKinds(initialFilter))
-        setOpenKey(null)
-      }, [initialFilter, initialFilterRevision])
-
-      // 跳转时重读一次：行上刚拿到的摘要/进度可能比 30 秒轮询更新，面板不重读
-      // 就会出现「上面有、面板没有」。摘要由 Host 异步生成，再补两次。
-      useEffect(function () {
-        if (!sessionId || jumpTurn === 0) return undefined
-        load(true)
-        var later = setTimeout(function () { load(true) }, 1500)
-        var latest = setTimeout(function () { load(true) }, 5000)
-        var last = setTimeout(function () { load(true) }, 12000)
-        return function () {
-          clearTimeout(later)
-          clearTimeout(latest)
-          clearTimeout(last)
-        }
-      }, [jumpTurn, jumpRevision, sessionId])
-
-      // 轮次结束时刷新一次：上一轮的摘要可能刚写入历史，30 秒轮询太慢。
-      // 摘要生成有模型延迟，3 秒后再补一次，尽量不让「主对话有、面板没有」停留在界面上。
-      useEffect(function () {
-        if (!sessionId || running) return undefined
-        load(true)
-        var timer = setTimeout(function () { load(true) }, 3000)
-        return function () { clearTimeout(timer) }
-      }, [running, sessionId])
-
-      useEffect(function () {
-        setOpenTurn(undefined)
-        setOpenKey(null)
-      }, [sessionId])
-
-      // 展开目标轮次；数据还没回来时先把展开键记下，列表刷新后会落到这一组。
-      useEffect(function () {
-        if (jumpTurn === 0) return
-        setOpenTurn('t:' + jumpTurn)
-      }, [jumpTurn, jumpRevision])
-
-      // 目标组画出来后再滚过去；用 nearest，别把整页顶到最上面。
-      // 只滚一次：30 秒静默刷新也会换 state.items，不能每次刷新都把读者拽回来。
-      useEffect(function () {
-        if (jumpTurn === 0 || state.status === 'loading') return undefined
-        if (scrolledJumpRef.current === jumpRevision) return undefined
-        var timer = setTimeout(function () {
-          var root = rootRef.current
-          if (!root || typeof root.querySelector !== 'function') return
-          var node = root.querySelector('[data-wdx-turn="' + jumpTurn + '"]')
-          if (!node || typeof node.scrollIntoView !== 'function') return
-          node.scrollIntoView({ block: 'nearest' })
-          scrolledJumpRef.current = jumpRevision
-        }, 60)
-        return function () { clearTimeout(timer) }
-      }, [jumpTurn, jumpRevision, state.status, state.items])
-
-      var items = state.items
-      var groups = groupRecapEntries(items, order)
-      var showPending = kinds.indexOf('pending') !== -1
-      // 「待跟进」是轮次级筛选：只勾它时，组内的摘要/进度都要留下，否则
-      // pendingCount 明明大于 0，列表却因为行类型全被滤掉而显示「没有待跟进」。
-      var onlyPending = showPending
-        && kinds.indexOf('summary') === -1
-        && kinds.indexOf('progress') === -1
-        && kinds.indexOf('review') === -1
-      function showKinds(item) {
-        // 「只看待跟进」时别把未勾选的审阅条目也带进来：审阅默认不打扰，
-        // 组头/计数里出现它而 pill 没亮，筛选语义就自相矛盾了。
-        if (onlyPending) return item.kind !== 'advisor'
-        if (item.kind === 'progress') return kinds.indexOf('progress') !== -1
-        if (item.kind === 'advisor') return kinds.indexOf('review') !== -1
-        return kinds.indexOf('summary') !== -1
-      }
-      var summaryCount = 0
-      var progressCount = 0
-      var reviewCount = 0
-      for (var index = 0; index < items.length; index += 1) {
-        if (items[index].kind === 'progress') progressCount += 1
-        else if (items[index].kind === 'advisor') reviewCount += 1
-        else summaryCount += 1
-      }
-
-      function groupPending(group) {
-        if (group.isJob === true) return false
-        if (currentTurn === 0 || typeof group.turn !== 'number') return false
-        // 正在跑的这一轮还没结束，不标；已经结束的上一轮即使会话在跑也保留标记。
-        if (running && group.turn >= currentTurn) return false
-        if (group.turn < currentTurn - pendingTurns + 1 || group.turn > currentTurn) return false
-        for (var pendingIndex = 0; pendingIndex < group.entries.length; pendingIndex += 1) {
-          var entry = group.entries[pendingIndex]
-          if (entry.kind === 'progress' || entry.kind === 'advisor') continue
-          if (entry.kind === 'question') return true
-          if (typeof entry.question === 'string' && entry.question !== '') return true
-          if (typeof entry.assistant === 'string' && RECAP_NEXT_STEP_RE.test(entry.assistant.trim())) return true
-          if (typeof entry.summary === 'string' && RECAP_NEXT_STEP_RE.test(entry.summary.trim())) return true
-        }
-        return false
-      }
-
-      var pendingCount = 0
-      for (var pendingIndex = 0; pendingIndex < groups.length; pendingIndex += 1) {
-        if (groupPending(groups[pendingIndex])) pendingCount += 1
-      }
-
-      var visibleGroups = []
-      var visibleCount = 0
-      for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
-        var group = groups[groupIndex]
-        var pending = groupPending(group)
-        // 「待跟进」是轮次级标记：勾上它时只留被标记的轮次，再按类型过滤组内条目。
-        if (showPending && !pending) continue
-        var entries = group.entries.filter(function (item) { return showKinds(item) })
-        if (entries.length === 0) continue
-        var rawEntryCount = entries.length
-        var shownProgress = 0
-        var shownSummary = 0
-        var shownReview = 0
-        for (var entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
-          if (entries[entryIndex].kind === 'progress') shownProgress += 1
-          else if (entries[entryIndex].kind === 'advisor') shownReview += 1
-          else shownSummary += 1
-        }
-        // 连续同一条建议只占一行（×N）；计数仍按原始条目，筛选 pill 的数字不会缩水。
-        entries = foldReviewAdvice(entries)
-        visibleGroups.push({
-          key: group.key,
-          turn: group.turn,
-          firstAt: group.firstAt,
-          lastAt: group.lastAt,
-          entries: entries,
-          shownProgress: shownProgress,
-          shownSummary: shownSummary,
-          shownReview: shownReview,
-          pending: pending,
-        })
-        visibleCount += rawEntryCount
-      }
-
-      var newestKey = ''
-      var newestAt = -1
-      for (var newestIndex = 0; newestIndex < visibleGroups.length; newestIndex += 1) {
-        // 「更早的记录」不参与默认展开，优先展开最新的真实轮次。
-        if (visibleGroups[newestIndex].turn === null) continue
-        if ((visibleGroups[newestIndex].lastAt || 0) >= newestAt) {
-          newestAt = visibleGroups[newestIndex].lastAt || 0
-          newestKey = visibleGroups[newestIndex].key
-        }
-      }
-      if (newestKey === '') {
-        for (var fallbackIndex = 0; fallbackIndex < visibleGroups.length; fallbackIndex += 1) {
-          if ((visibleGroups[fallbackIndex].lastAt || 0) >= newestAt) {
-            newestAt = visibleGroups[fallbackIndex].lastAt || 0
-            newestKey = visibleGroups[fallbackIndex].key
-          }
-        }
-      }
-      var expandedKey = openTurn === undefined ? newestKey : openTurn
-
-      // 多选：点一下开关这一类；至少留一类，全部关掉没有意义。
-      function toggleKind(id) {
-        var next = kinds.indexOf(id) === -1 ? kinds.concat([id]) : kinds.filter(function (item) { return item !== id })
-        if (next.length === 0) return
-        setKinds(next)
-        setOpenKey(null)
-        setOpenTurn(undefined)
-        if (typeof props.onFilterChange === 'function') props.onFilterChange(next)
-      }
-
-      function chooseOrder(id) {
-        setOrder(id)
-        if (typeof props.onOrderChange === 'function') props.onOrderChange(id)
-      }
-
-      function pill(id, label, active, onClick, countValue, countText) {
-        return h('button', {
-          key: id,
-          type: 'button',
-          className: 'wdxp-filter' + (active ? ' wdxp-filterActive' : ''),
-          'aria-pressed': active,
-          onClick: onClick,
-        }, [
-          h('span', { key: 'label' }, label),
-          typeof countValue === 'number' && countValue > 0
-            ? h('span', { key: 'count', className: 'wdxp-filterCount' }, countText !== undefined ? countText : String(countValue))
-            : null,
-        ])
-      }
-
-      function toggleGroup(key) {
-        setOpenTurn(expandedKey === key ? null : key)
-      }
-
-      function progressDetail(item) {
-        var elapsed = formatDuration(item.elapsedMs, t)
-        var silence = formatDuration(item.silenceMs, t)
-        var interval = progressIntervalText(item, t)
-        return h('div', { key: 'detail', className: 'wdxh-detail' }, [
-          typeof item.turn === 'number' ? h('p', { key: 'turn', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'progress.turnLabel', '轮次')),
-            trf(t, 'progress.turn', { turn: item.turn }, '第 ' + item.turn + ' 轮'),
-          ]) : null,
-          interval !== '' ? h('p', { key: 'interval', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'progress.intervalLabel', '时间窗')),
-            interval,
-          ]) : null,
-          h('p', { key: 'elapsed', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'progress.elapsedLabel', '总耗时')),
-            elapsed,
-          ]),
-          item.silenceMs > 0 ? h('p', { key: 'silence', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'progress.quietLabel', '未回复')),
-            silence,
-          ]) : null,
-          typeof item.steps === 'number' && item.steps > 0 ? h('p', { key: 'steps', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'progress.stepsLabel', '步数')),
-            String(item.steps),
-          ]) : null,
-          item.activity ? h('p', { key: 'activity', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'progress.actions', '本段动作')),
-            item.activity,
-          ]) : null,
-          // 页面不在前台时 Host 补的那条：句子是本地写的，不是模型摘要，展开时说明来源。
-          item.host === true ? h('p', { key: 'host', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'progress.hostLabel', '来源')),
-            tr(t, 'progress.hostSource', 'Host 补记（页面不在时）'),
-          ]) : null,
-        ])
-      }
-
-      function recapDetail(item) {
-        return h('div', { key: 'detail', className: 'wdxh-detail' }, [
-          item.user !== '' ? h('p', { key: 'q', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapRequest', '要求')),
-            item.user,
-          ]) : null,
-          item.assistant !== '' ? h('p', { key: 'a', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapReply', '回复')),
-            item.assistant,
-          ]) : null,
-          item.question !== '' ? h('p', { key: 'ask', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapQuestion', '待回答')),
-            item.question,
-          ]) : null,
-        ])
-      }
-
-      function advisorDetail(item) {
-        var model = typeof item.modelName === 'string' && item.modelName !== ''
-          ? item.modelName
-          : (typeof item.model === 'string' ? item.model : '')
-        var steps = typeof item.steps === 'number' && item.steps > 0 ? String(item.steps) : ''
-        var duration = typeof item.durationMs === 'number' && item.durationMs > 0
-          ? formatDuration(item.durationMs, t)
-          : ''
-        var summary = typeof item.summary === 'string' ? item.summary.trim() : ''
-        var lines = typeof item.summary === 'string' ? item.summary.split('\n').length : 0
-        var repeatCount = typeof item.foldCount === 'number' ? item.foldCount : 0
-        var firstStep = typeof item.foldFirstStep === 'number' ? item.foldFirstStep : 0
-        var lastStep = typeof item.foldLastStep === 'number' ? item.foldLastStep : 0
-        return h('div', { key: 'detail', className: 'wdxh-detail' }, [
-          repeatCount > 1
-            ? h('p', { key: 'repeat', className: 'wdxh-line' }, [
-                h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapReviewRepeat', '重复')),
-                trf(t, 'panel.recapReviewRepeatDetail', { count: repeatCount, first: firstStep, last: lastStep }, repeatCount + ' 次 · 第 ' + firstStep + '–' + lastStep + ' 步'),
-              ])
-            : null,
-          // 行内折叠成一行后，展开时行里就是全文；这里只补行数和元信息。
-          lines > 1 ? h('p', { key: 'lines', className: 'wdxh-line wdxh-adviceMeta' },
-            trf(t, 'panel.recapReviewLines', { count: lines }, '共 ' + lines + ' 行')) : null,
-          model !== '' ? h('p', { key: 'model', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapReviewModel', '顾问模型')),
-            model,
-          ]) : null,
-          steps !== '' ? h('p', { key: 'steps', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapReviewSteps', '距上次审阅')),
-            trf(t, 'progress.stepsCount', { count: steps }, steps + ' 步'),
-          ]) : null,
-          duration !== '' ? h('p', { key: 'duration', className: 'wdxh-line' }, [
-            h('span', { key: 'label', className: 'wdxh-label' }, tr(t, 'panel.recapReviewDuration', '用时')),
-            duration,
-          ]) : null,
-        ])
-      }
-
-      function entryRow(item) {
-        var key = recapItemKey(item)
-        var open = openKey === key
-        var isProgress = item.kind === 'progress'
-        var isAdvisor = item.kind === 'advisor'
-        var interval = isProgress ? progressIntervalText(item, t, 'short') : ''
-        return h('li', { key: key, className: 'wdxp-item' }, [
-          h('button', {
-            key: 'row',
-            type: 'button',
-            className: 'wdxp-row wdxh-row',
-            title: item.summary,
-            'aria-expanded': open,
-            onClick: function () { setOpenKey(open ? null : key) },
-          }, [
-            h('span', { key: 'kind', className: 'wdxh-kind' }, [
-              h('span', {
-                key: 'dot',
-                className: 'wdxh-kindDot',
-                'data-kind': isProgress ? 'progress' : (isAdvisor ? 'advisor' : (item.degraded === true ? 'local' : 'summary')),
-                'aria-hidden': 'true',
-              }),
-              h('span', { key: 'label' }, isProgress
-                ? tr(t, 'panel.recapTagProgress', '进度')
-                : (isAdvisor
-                    ? tr(t, 'panel.recapTagReview', '审阅')
-                    : (item.degraded === true
-                        ? tr(t, 'panel.recapTagLocal', '本地摘要')
-                        : tr(t, 'panel.recapTagSummary', '摘要')))),
-            ]),
-            // 审阅建议可能很长（最多 200 词）：未展开时行内只折叠显示首行，
-            // 点行展开后这一行就是全文，避免一屏被一条建议占满。
-            h('span', {
-              key: 'text',
-              className: isAdvisor && !open ? 'wdxp-rowText wdxp-rowTextClamp' : 'wdxp-rowText',
-            }, item.summary),
-            h('span', { key: 'meta', className: 'wdxp-rowMetaCol' }, [
-              isAdvisor && typeof item.foldCount === 'number' && item.foldCount > 1
-                ? h('span', { key: 'fold', className: 'wdxh-repeat' }, '×' + item.foldCount)
-                : null,
-              h('span', { key: 'time', className: 'wdxp-rowMeta' }, formatRecapTime(item.at)),
-              interval !== '' ? h('span', { key: 'interval', className: 'wdxp-rowInterval' }, interval) : null,
-            ]),
-          ]),
-          open ? (isProgress ? progressDetail(item) : (isAdvisor ? advisorDetail(item) : recapDetail(item))) : null,
-        ])
-      }
-
-      function groupBlock(group) {
-        var expanded = expandedKey === group.key
-        var title = group.isJob === true
-          ? (group.jobName !== ''
-              ? trf(t, 'panel.recapJobGroup', { name: group.jobName }, '后台任务 · ' + group.jobName)
-              : tr(t, 'panel.recapJobGroupGeneric', '后台任务'))
-          : (group.turn === null
-              ? tr(t, 'panel.recapUnknownTurn', '更早的记录')
-              : trf(t, 'progress.turn', { turn: group.turn }, '第 ' + group.turn + ' 轮'))
-        var time = recapGroupTime(group, t)
-        return h('li', {
-          key: group.key,
-          className: 'wdxp-group',
-          // 只给轮次组打标记：后台任务组也带轮次号，跳转时别滚错。
-          'data-wdx-turn': group.isJob === true || typeof group.turn !== 'number' ? undefined : String(group.turn),
-        }, [
-          h('button', {
-            key: 'head',
-            type: 'button',
-            className: 'wdxp-groupHead',
-            'aria-expanded': expanded,
-            onClick: function () { toggleGroup(group.key) },
-          }, [
-            h('span', { key: 'title', className: 'wdxp-groupTitle' }, title),
-            group.shownProgress > 0
-              ? h('span', { key: 'progress', className: 'wdxp-groupCount' }, trf(t, 'panel.recapGroupProgress', { count: group.shownProgress }, '进度 ' + group.shownProgress))
-              : null,
-            group.shownSummary > 0
-              ? h('span', { key: 'summary', className: 'wdxp-groupCount' }, trf(t, 'panel.recapGroupSummary', { count: group.shownSummary }, '摘要 ' + group.shownSummary))
-              : null,
-            group.shownReview > 0
-              ? h('span', { key: 'review', className: 'wdxp-groupCount' }, trf(t, 'panel.recapGroupReview', { count: group.shownReview }, '审阅 ' + group.shownReview))
-              : null,
-            group.pending
-              ? h('span', {
-                  key: 'pending',
-                  className: 'wdxp-groupPending',
-                  title: tr(t, 'panel.recapPendingHint', '这一轮结束时留下了问题或下一步'),
-                }, [
-                  h('span', { key: 'dot', className: 'wdxp-statusDot', 'aria-hidden': 'true' }),
-                  h('span', { key: 'label' }, tr(t, 'panel.recapPending', '待跟进')),
-                ])
-              : null,
-            time !== '' ? h('span', { key: 'time', className: 'wdxp-groupTime' }, time) : null,
-            h('span', { key: 'caret', className: 'wdxp-groupCaret', 'aria-hidden': 'true' }, expanded ? '▾' : '▸'),
-          ]),
-          expanded
-            ? h('div', { key: 'body', className: 'wdxp-groupBody' },
-                h('ul', { className: 'wdxp-list wdxp-groupList' }, group.entries.map(entryRow)))
-            : null,
-        ])
-      }
-
-      var body
-      if (state.status === 'loading') {
-        body = h('div', { key: 'skeleton', className: 'wdxp-skeleton' }, [
-          h('div', { key: 'a', className: 'wdxp-skeletonRow' }),
-          h('div', { key: 'b', className: 'wdxp-skeletonRow' }),
-        ])
-      } else if (state.status === 'error') {
-        body = h('div', { key: 'error', className: 'wdxp-rows' }, [
-          h('p', { key: 'message', className: 'wdxp-note' },
-            state.code === 'route-missing'
-              ? tr(t, 'panel.recapRouteMissing', '回顾历史路由还没加载：Host 插件没加载这段代码，保存任意设置项让 Host 重载插件，不用重启 DSH')
-              : tr(t, 'panel.recapError', '回顾历史读取失败')),
-          state.code === 'route-missing'
-            ? null
-            : h('button', {
-                key: 'retry',
-                type: 'button',
-                className: 'wdxp-link',
-                onClick: function () { load(false) },
-              }, tr(t, 'panel.recapRetry', '重试')),
-        ])
-      } else if (state.status === 'empty') {
-        body = h('p', { key: 'empty', className: 'wdxp-note' }, sessionId
-          ? recapEmptyText(summaryEnabled, progressEnabled, t)
-          : tr(t, 'panel.recapNoSession', '先打开一个会话'))
-      } else {
-        var list = visibleGroups.length === 0
-          ? h('p', { key: 'filterEmpty', className: 'wdxp-note' }, showPending
-              ? (!summaryEnabled
-                  ? tr(t, 'panel.recapPendingNoSummary', '语义摘要已关闭；待跟进标记来自摘要记录，打开摘要后才会出现')
-                  : (running
-                      ? tr(t, 'panel.recapPendingRunning', '正在跑的这轮不标待跟进；已结束的轮次仍会保留')
-                      : tr(t, 'panel.recapPendingEmpty', '目前没有待跟进的轮次')))
-              : (kinds.length === 1 && kinds[0] === 'review'
-                  ? tr(t, 'panel.recapReviewEmpty', '这个筛选下还没有审阅记录')
-                  : tr(t, 'panel.recapFilterEmpty', '这个筛选下还没有记录')))
-          : h('ul', { key: 'groups', className: 'wdxp-groups' }, visibleGroups.map(groupBlock))
-        body = h('div', { key: 'rows', className: 'wdxp-rows' }, [
-          h('div', { key: 'toolbar', className: 'wdxh-toolbar' }, [
-            h('span', { key: 'count', className: 'wdxh-count' },
-              trf(t, 'panel.recapCount', { count: visibleCount }, '共 ' + visibleCount + ' 条')),
-            h('div', { key: 'filters', className: 'wdxp-filters' }, [
-              pill('summary', tr(t, 'panel.recapFilterSummary', '摘要'), kinds.indexOf('summary') !== -1, function () { toggleKind('summary') }, summaryCount),
-              pill('progress', tr(t, 'panel.recapFilterProgress', '进度'), kinds.indexOf('progress') !== -1, function () { toggleKind('progress') }, progressCount),
-              pill('pending', tr(t, 'panel.recapFilterPending', '待跟进'), kinds.indexOf('pending') !== -1, function () { toggleKind('pending') }, pendingCount, pendingCountLabel(pendingCount, t)),
-              pill('review', tr(t, 'panel.recapFilterReview', '审阅'), kinds.indexOf('review') !== -1, function () { toggleKind('review') }, reviewCount),
-            ]),
-            h('div', { key: 'order', className: 'wdxp-filters' }, [
-              pill('desc', tr(t, 'panel.recapOrderDesc', '最新在前'), order === 'desc', function () { chooseOrder('desc') }),
-              pill('asc', tr(t, 'panel.recapOrderAsc', '最早在前'), order === 'asc', function () { chooseOrder('asc') }),
-            ]),
-            h('button', {
-              key: 'refresh',
-              type: 'button',
-              className: 'wdxh-refresh',
-              title: tr(t, 'panel.refresh', '刷新'),
-              'aria-label': tr(t, 'panel.refresh', '刷新'),
-              onClick: function () { load(false) },
-            }, h('svg', {
-              key: 'icon',
-              viewBox: '0 0 16 16',
-              width: 14,
-              height: 14,
-              fill: 'none',
-              'aria-hidden': 'true',
-              focusable: 'false',
-            }, h('path', {
-              key: 'path',
-              // 刷新弧 + 箭头：2×2 格子里的圆环开口朝右上，箭头指回弧的起点。
-              d: 'M13.2 8a5.2 5.2 0 1 1-1.6-3.75M11.6 1.9v2.6h2.6',
-              stroke: 'currentColor',
-              strokeWidth: 1.4,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-            }))),
-          ]),
-          list,
-        ])
-      }
-
-      return h('div', { className: 'wdxp-body', ref: rootRef }, body)
     }
 
     /**
@@ -4747,7 +1628,7 @@ window.__ModuleLoader__.load({
           }
           continue
         }
-        // 真正的建议或失败才打断连续；开始/摘要/进度不打断。
+        // 真正的建议或失败才打断连续；开始不打断。
         if (item.kind === 'advisor' && (item.event === 'done' || item.event === 'error')) streak = null
       }
       var merged = []
@@ -4767,7 +1648,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 右侧面板里的「日志」区：摘要、进度、顾问审阅每次「触发 / 跳过 / 失败」都按时间列出来。
+     * 右侧面板里的「日志」区：顾问审阅每次「触发 / 跳过 / 失败」都按时间列出来。
      *
      * 数据来自 Host 的 `/api/wdx-relief/trace`（内存环形缓冲，进程重启即清空）。
      * 顾问状态顺带读 `/api/wdx-relief/advisor`，好把「关了」和「还没到第 N 步」分开。
@@ -5025,14 +1906,11 @@ window.__ModuleLoader__.load({
       var stats = state.stats
       var mainStats = stats && stats.main && stats.main.calls > 0 ? stats.main : null
       var advisorStats = stats && stats.advisor && stats.advisor.calls > 0 ? stats.advisor : null
-      // 摘要/进度也是真实模型调用；只记主力 + 顾问会让「只有摘要」的会话看不到任何用量。
-      var summaryStats = stats && stats.summary && stats.summary.calls > 0 ? stats.summary : null
       // 用量占比：三种模型共用一个堆叠条，一眼看出顾问的占用是不是只有很小一截。
       var shareParts = []
       if (stats) {
         var shareCandidates = [
           { key: 'main', label: tr(t, 'trace.statsMain', '主力模型'), tokens: usageTotalOf(stats.main) },
-          { key: 'summary', label: tr(t, 'trace.statsSummary', '摘要/进度模型'), tokens: usageTotalOf(stats.summary) },
           { key: 'advisor', label: tr(t, 'trace.statsAdvisor', '顾问模型'), tokens: usageTotalOf(stats.advisor) },
         ]
         for (var shareIndex = 0; shareIndex < shareCandidates.length; shareIndex += 1) {
@@ -5078,16 +1956,15 @@ window.__ModuleLoader__.load({
             })),
           ])
         : null
-      var statsBlock = (mainStats || advisorStats || summaryStats)
+      var statsBlock = (mainStats || advisorStats)
         ? h('div', { key: 'stats', className: 'wdxl-stats' }, [
             shareBlock,
             mainStats ? statCard(tr(t, 'trace.statsMain', '主力模型'), mainStats, 'main') : null,
-            summaryStats ? statCard(tr(t, 'trace.statsSummary', '摘要/进度模型'), summaryStats, 'summary') : null,
             advisorStats ? statCard(tr(t, 'trace.statsAdvisor', '顾问模型'), advisorStats, 'advisor') : null,
           ])
         : null
       var input = stats && stats.input ? stats.input : null
-      var hasStructure = Boolean(input && (input.main || input.advisor || input.summary))
+      var hasStructure = Boolean(input && (input.main || input.advisor))
       var structureToggle = hasStructure
         ? h('button', {
             key: 'structure-toggle',
@@ -5103,16 +1980,13 @@ window.__ModuleLoader__.load({
       var structureBody = hasStructure && showStructure
         ? h('div', { key: 'structure', className: 'wdxl-structure' }, [
             input.main ? structureSection(tr(t, 'trace.statsMain', '主力模型'), input.main, 'main') : null,
-            input.summary ? structureSection(tr(t, 'trace.statsSummary', '摘要/进度模型'), input.summary, 'summary') : null,
             input.advisor ? structureSection(tr(t, 'trace.statsAdvisor', '顾问模型'), input.advisor, 'advisor') : null,
           ])
         : null
 
       var items = state.items
-      var kindLabel = function (kind) {
-        if (kind === 'advisor') return tr(t, 'trace.kind.advisor', '顾问')
-        if (kind === 'progress') return tr(t, 'trace.kind.progress', '进度')
-        return tr(t, 'trace.kind.recap', '摘要')
+      var kindLabel = function () {
+        return tr(t, 'trace.kind.advisor', '顾问')
       }
       var eventLabel = function (event) {
         var fallback = event
@@ -5175,7 +2049,7 @@ window.__ModuleLoader__.load({
         list = h('p', { key: 'error', className: 'wdxa-error' }, state.error)
       } else if (state.status === 'empty') {
         list = h('p', { key: 'empty', className: 'wdxp-note' }, sessionId
-          ? tr(t, 'trace.empty', '还没有记录：摘要写完、进度记上、顾问审阅过之后会出现在这里')
+          ? tr(t, 'trace.empty', '还没有记录：顾问审阅过之后会出现在这里')
           : tr(t, 'btw.noSession', '先打开一个会话'))
       } else {
         list = h('ul', { key: 'rows', className: 'wdxl-list' }, items.map(function (item) {
@@ -5240,49 +2114,26 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    /**
+     * WDX Relief 的右侧栏页面：旁问 + 日志。
+     *
+     * 会话回顾（摘要、待跟进）已移除：时间线插件的任务树进度与区间报告接手了
+     * 「现在到哪」，这里不再保存摘要历史。
+     */
     function ReliefPanel(props) {
       var sessionId = props.sessionId
       var modelDirectories = props.modelDirectories
-      var readFeed = props.readFeed
-      var currentTurn = useCurrentTurn(readFeed, sessionId)
       var t = props.t
       var requestedTab = props.requestedTab
       var requestedRevision = props.requestedRevision
-      var requestedFilter = props.requestedFilter
-      var requestedTurn = props.requestedTurn
       var configuredTab = props.defaultTab
-      var sessionRunning = props.running === true
-      var summaryEnabled = props.summaryEnabled !== false
-      var progressEnabled = props.progressEnabled !== false
-      var configuredPendingTurns = Number(props.pendingTurns)
-      var pendingTurns = Number.isFinite(configuredPendingTurns) ? Math.max(1, Math.min(20, Math.round(configuredPendingTurns))) : 3
-      var initialTab = configuredTab === 'btw' ? 'btw' : (configuredTab === 'trace' ? 'trace' : 'recaps')
+      var initialTab = configuredTab === 'trace' ? 'trace' : 'btw'
       var [tab, setTab] = useState(initialTab)
-      var [recapKinds, setRecapKinds] = useState(['summary', 'progress'])
-      var [recapFilterRevision, setRecapFilterRevision] = useState(0)
-      var [recapOrder, setRecapOrder] = useState('desc')
 
-      // 从输入框上方那一行跳进来时，直接落到「会话回顾」并按「进度」筛选；
-      // 重复点击靠 revision 再触发一次。
+      // 通过宿主参数打开时落到指定 Tab；旧配置里的 'recaps' 落到旁问。
       useEffect(function () {
-        if (requestedTab === 'recaps' || requestedTab === 'btw' || requestedTab === 'trace') setTab(requestedTab)
+        if (requestedTab === 'btw' || requestedTab === 'trace') setTab(requestedTab)
       }, [requestedTab, requestedRevision])
-
-      useEffect(function () {
-        if (requestedFilter !== undefined && RECAP_KINDS.indexOf(requestedFilter) !== -1) {
-          setRecapKinds([requestedFilter])
-          setRecapFilterRevision(function (value) { return value + 1 })
-        }
-      }, [requestedFilter, requestedRevision])
-
-      // 从输入框上方那一行跳进来：对齐行上正在显示的摘要，切回默认筛选，
-      // 并把这一轮交给列表去展开和重读（不要只筛进度，否则行上的摘要会被藏起来）。
-      useEffect(function () {
-        if (!(typeof requestedTurn === 'number' && requestedTurn > 0)) return
-        setTab('recaps')
-        setRecapKinds(['summary', 'progress'])
-        setRecapFilterRevision(function (value) { return value + 1 })
-      }, [requestedTurn, requestedRevision])
 
       function tabClass(id) {
         return 'wdxp-tab' + (tab === id ? ' wdxp-tabActive' : '')
@@ -5291,16 +2142,6 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'wdxp-page' }, [
         h(PluginStyles, { key: 'style', scope: 'relief' }),
         h('div', { key: 'tabs', className: 'wdxp-tabs', role: 'tablist' }, [
-          h('button', {
-            key: 'recaps',
-            id: 'wdxp-tab-recaps',
-            type: 'button',
-            role: 'tab',
-            'aria-selected': tab === 'recaps',
-            'aria-controls': 'wdxp-pane-recaps',
-            className: tabClass('recaps'),
-            onClick: function () { setTab('recaps') },
-          }, tr(t, 'section.recaps', '会话回顾')),
           h('button', {
             key: 'btw',
             id: 'wdxp-tab-btw',
@@ -5322,30 +2163,6 @@ window.__ModuleLoader__.load({
             onClick: function () { setTab('trace') },
           }, tr(t, 'section.trace', '日志')),
         ]),
-        h('div', {
-          key: 'recaps',
-          id: 'wdxp-pane-recaps',
-          role: 'tabpanel',
-          'aria-labelledby': 'wdxp-tab-recaps',
-          className: 'wdxp-pane',
-          hidden: tab !== 'recaps',
-        }, tab === 'recaps' ? h(RecapHistorySection, {
-          key: 'recaps-body',
-          sessionId: sessionId,
-          t: t,
-          initialFilter: recapKinds,
-          initialFilterRevision: recapFilterRevision,
-          jumpTurn: typeof requestedTurn === 'number' ? requestedTurn : 0,
-          jumpRevision: requestedRevision,
-          initialOrder: recapOrder,
-          running: sessionRunning,
-          summaryEnabled: summaryEnabled,
-          progressEnabled: progressEnabled,
-          pendingTurns: pendingTurns,
-          currentTurn: currentTurn,
-          onFilterChange: setRecapKinds,
-          onOrderChange: setRecapOrder,
-        }) : null),
         h('div', {
           key: 'btw',
           id: 'wdxp-pane-btw',
@@ -5445,16 +2262,10 @@ window.__ModuleLoader__.load({
     function createSettingsModel(scope) {
       var model = new SETTINGS_FORM_MODEL(scope, [
         { field: 'enabled', format: booleanText, parse: parseBoolean },
-        { field: 'recap', format: booleanText, parse: parseBoolean },
-        { field: 'recapProgress', format: booleanText, parse: parseBoolean },
-        numberField('recapStallSeconds', 600, 60, 3600, 60),
-        numberField('pendingTurns', 3, 1, 20, 1),
-        { field: 'recapActivity', format: booleanText, parse: parseBoolean },
-        { field: 'recapJobs', format: booleanText, parse: parseBoolean },
         { field: 'advisor', format: booleanText, parse: parseBoolean },
         choiceField('advisorMode', ADVISOR_MODE_VALUES, 'periodic'),
         numberField('advisorInterval', 10, 1, 100, 1),
-        choiceField('defaultTab', DEFAULT_TAB_VALUES, 'recaps'),
+        choiceField('defaultTab', DEFAULT_TAB_VALUES, 'btw'),
         choiceField('verbosity', VERBOSITY_OPTIONS, 'low'),
         { field: 'actionable', format: booleanText, parse: parseBoolean },
         { field: 'eli5', format: booleanText, parse: parseBoolean },
@@ -5490,12 +2301,6 @@ window.__ModuleLoader__.load({
         return {
           ...model.shell(),
           enabled: model.field('enabled'),
-          recap: model.field('recap'),
-          recapProgress: model.field('recapProgress'),
-          recapStallSeconds: model.field('recapStallSeconds'),
-          pendingTurns: model.field('pendingTurns'),
-          recapActivity: model.field('recapActivity'),
-          recapJobs: model.field('recapJobs'),
           advisor: model.field('advisor'),
           advisorMode: model.field('advisorMode'),
           advisorInterval: model.field('advisorInterval'),
@@ -5720,7 +2525,7 @@ window.__ModuleLoader__.load({
 
     function BundleSettingsPage(props) {
       var t = props.t
-      if (props.view === 'summary') return tr(t, 'settings.summary', '预测下一句，输入框上给一行进度；右侧面板按轮次看摘要、进度和待跟进，并可旁问且不污染上下文。')
+      if (props.view === 'summary') return tr(t, 'settings.summary', '预测下一句；右侧面板可以随手旁问，或在日志里排查顾问审阅，且不污染上下文。')
 
       var useSettings = props.useSettings
       // 顾问设置是会话级的；设置页没有 sessionId，用最近挂载的会话作为「当前会话」。
@@ -5756,13 +2561,10 @@ window.__ModuleLoader__.load({
           setAdvisorModelsLoading(false)
         })
       }, [])
-      var lineAdvancedState = useState(false)
       var toolAdvancedState = useState(false)
       var state = useSettings ? useSettings(function (s) { return s }) : undefined
       if (!state) return null
 
-      var lineAdvanced = lineAdvancedState[0]
-      var setLineAdvanced = lineAdvancedState[1]
       var toolAdvanced = toolAdvancedState[0]
       var setToolAdvanced = toolAdvancedState[1]
       // 顾问模型目录：和输入框旁「顾问」芯片的选择共用同一份本地偏好，选完立即生效。
@@ -5781,12 +2583,6 @@ window.__ModuleLoader__.load({
       var disabled = state.writable === false || state.saving === true
       var emptyField = { text: '', overridden: false, invalid: false }
       var enabled = state.enabled || emptyField
-      var recap = state.recap || emptyField
-      var recapProgress = state.recapProgress || emptyField
-      var recapStallSeconds = state.recapStallSeconds || emptyField
-      var pendingTurns = state.pendingTurns || emptyField
-      var recapActivity = state.recapActivity || emptyField
-      var recapJobs = state.recapJobs || emptyField
       var advisor = state.advisor || emptyField
       var advisorMode = state.advisorMode || emptyField
       var advisorInterval = state.advisorInterval || emptyField
@@ -6001,7 +2797,7 @@ window.__ModuleLoader__.load({
       }].concat(ADVISOR_REASONING_VALUES.map(function (id) {
         return { id: id, label: tr(t, 'settings.advisorReasoning.' + id, id) }
       }))
-      var defaultTabOptions = DEFAULT_TAB_VALUES.map(function (id) {
+      var defaultTabOptions = DEFAULT_TAB_VALUES.filter(function (id) { return id !== 'recaps' }).map(function (id) {
         return { id: id, label: tr(t, 'settings.defaultTab.' + id, id) }
       })
       var styleOptions = STYLE_OPTIONS.map(function (id) {
@@ -6093,9 +2889,9 @@ window.__ModuleLoader__.load({
               key: 'defaultTab',
               t: t,
               title: tr(t, 'settings.defaultTab.title', '默认 Tab'),
-              description: tr(t, 'settings.defaultTab.description', '打开右侧 WDX Relief 面板时先显示哪个 Tab；默认「会话回顾」'),
+              description: tr(t, 'settings.defaultTab.description', '打开右侧 WDX Relief 面板时先显示哪个 Tab；默认「旁问」'),
               options: defaultTabOptions,
-              value: defaultTab.text || 'recaps',
+              value: defaultTab.text === 'recaps' ? 'btw' : (defaultTab.text || 'btw'),
               overridden: defaultTab.overridden === true,
               disabled: disabled,
               onChange: function (next) { edit('defaultTab', next) },
@@ -6106,87 +2902,6 @@ window.__ModuleLoader__.load({
               className: 'wdxs-desc',
               style: { paddingBottom: '16px' },
             }, tr(t, 'settings.btwHint', '提示：右侧 WDX Relief 面板的「旁问」Tab 可以直接问当前模型，底部可以选旁问模型；问答不会进入主上下文。')),
-          ]),
-          h('div', { key: 'turnLine', className: 'wdxs-group' }, [
-            h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.turnLine', '输入框上的一行')),
-            h('div', { key: 'note', className: 'wdxs-desc', style: { marginBottom: '8px' } }, tr(t, 'settings.turnLine.note', '')),
-            h(ToggleField, {
-              key: 'recapProgress',
-              t: t,
-              title: tr(t, 'settings.recapProgress.title', '实时进度'),
-              description: tr(t, 'settings.recapProgress.description', ''),
-              field: recapProgress,
-              disabled: disabled,
-              onChange: function (next) { edit('recapProgress', String(next)) },
-              onReset: function () { reset('recapProgress') },
-            }),
-            h(ToggleField, {
-              key: 'recap',
-              t: t,
-              title: tr(t, 'settings.recap.title', '语义摘要'),
-              description: tr(t, 'settings.recap.description', ''),
-              field: recap,
-              disabled: disabled,
-              onChange: function (next) { edit('recap', String(next)) },
-              onReset: function () { reset('recap') },
-            }),
-            h(ToggleField, {
-              key: 'recapActivity',
-              t: t,
-              title: tr(t, 'settings.recapActivity.title', '活动流水'),
-              description: tr(t, 'settings.recapActivity.description', ''),
-              field: recapActivity,
-              disabled: disabled,
-              onChange: function (next) { edit('recapActivity', String(next)) },
-              onReset: function () { reset('recapActivity') },
-            }),
-            h(ToggleField, {
-              key: 'recapJobs',
-              t: t,
-              title: tr(t, 'settings.recapJobs.title', '后台任务进度'),
-              description: tr(t, 'settings.recapJobs.description', ''),
-              field: recapJobs,
-              disabled: disabled,
-              onChange: function (next) { edit('recapJobs', String(next)) },
-              onReset: function () { reset('recapJobs') },
-            }),
-            h('button', {
-              key: 'advanced',
-              type: 'button',
-              className: 'wdxs-advanced',
-              'aria-expanded': lineAdvanced,
-              onClick: function () { setLineAdvanced(function (value) { return !value }) },
-            }, lineAdvanced ? tr(t, 'settings.advancedHide', '收起高级设置') : tr(t, 'settings.advanced', '高级（一般不用改）')),
-            lineAdvanced
-              ? h('div', { key: 'advancedFields' }, [
-                  h(NumberField, {
-                    key: 'stallSeconds',
-                    t: t,
-                    title: tr(t, 'settings.recapStallSeconds.title', '进度记录间隔（秒）'),
-                    description: tr(t, 'settings.recapStallSeconds.description', ''),
-                    field: recapStallSeconds,
-                    min: 60,
-                    max: 3600,
-                    step: 60,
-                    disabled: disabled || recapProgress.text === 'false',
-                    onChange: function (next) { edit('recapStallSeconds', next) },
-                    onReset: function () { reset('recapStallSeconds') },
-                  }),
-                  h(NumberField, {
-                    key: 'pendingTurns',
-                    t: t,
-                    title: tr(t, 'settings.pendingTurns.title', '待跟进窗口（最近 N 轮）'),
-                    description: tr(t, 'settings.pendingTurns.description', '在「会话回顾」里把最近这么多轮的问题/下一步标成待跟进；默认 3'),
-                    field: pendingTurns,
-                    min: 1,
-                    max: 20,
-                    step: 1,
-                    disabled: disabled,
-                    onChange: function (next) { edit('pendingTurns', next) },
-                    onReset: function () { reset('pendingTurns') },
-                  }),
-                ])
-              : null,
           ]),
           h('div', { key: 'advisor', className: 'wdxs-group' }, [
             h('div', { key: 'head', className: 'wdxs-groupHead' }, tr(t, 'settings.group.advisor', '顾问')),
@@ -6614,7 +3329,6 @@ window.__ModuleLoader__.load({
     function toggleAdvisorPicker() {
       advisorPickerStore.set(!advisorPickerStore.open)
     }
-
 
     var CHECK = primitives && primitives.IconCheckOutlineRegular
     var CHEVRON_RIGHT = primitives && primitives.IconChevronRightOutlineRegular
@@ -7219,20 +3933,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /**
-       * 从输入框上方那一行跳到「会话回顾」。
-       * 带上轮次：面板会展开这一轮、强制重读一次，并对齐行上正在显示的摘要，
-       * 并把筛选切回默认（摘要 + 进度），行上的摘要才不会被筛掉。
-       */
-      function openProgressTab(turn) {
-        var target = typeof turn === 'number' && turn > 0 ? Math.floor(turn) : 0
-        if (target > 0) {
-          openReliefTab({ wdxReliefTab: 'recaps', wdxRecapTurn: target })
-        } else {
-          openReliefTab({ wdxReliefTab: 'recaps', wdxRecapFilter: 'progress' })
-        }
-      }
-
       /** 顶栏入口：和 wdx-git 的按钮并排，点一下打开右侧面板。 */
       function HeaderReliefButton() {
         var label = boundT('panel.open')
@@ -7286,7 +3986,7 @@ window.__ModuleLoader__.load({
             } catch (error) {
               // 配置未就绪时按默认 Tab 处理。
             }
-            var defaultTab = value.defaultTab === 'btw' ? 'btw' : (value.defaultTab === 'trace' ? 'trace' : 'recaps')
+            var defaultTab = value.defaultTab === 'trace' ? 'trace' : 'btw'
             var runningSource = null
             try {
               var binding = ctx.sessions && typeof ctx.sessions.binding === 'function' ? ctx.sessions.binding(sessionId) : null
@@ -7294,35 +3994,18 @@ window.__ModuleLoader__.load({
             } catch (error) {
               runningSource = null
             }
-            var hooks = { settings: formSource }
-            if (runningSource !== null) hooks.running = runningSource
-            return { sessionId: sessionId, defaultTab: defaultTab, readFeed: readTurnFeed, hooks: hooks }
+            return { sessionId: sessionId, defaultTab: defaultTab }
           },
         }, function ReliefTabBody(props) {
           var tabInfo = props && typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
           var navigation = tabInfo && tabInfo.tab && tabInfo.tab.navigation ? tabInfo.tab.navigation : null
           var params = navigation && navigation.params && typeof navigation.params === 'object' ? navigation.params : null
-          var running = props && typeof props.useRunning === 'function'
-            ? props.useRunning(function (snapshot) { return Boolean(snapshot && snapshot.running) })
-            : false
-          var settings = props && typeof props.useSettings === 'function'
-            ? props.useSettings(function (snapshot) { return snapshot })
-            : undefined
-          var configuredTurns = settings && settings.value ? Number(settings.value.pendingTurns) : 3
-          var pendingTurns = Number.isFinite(configuredTurns) ? Math.max(1, Math.min(20, Math.round(configuredTurns))) : 3
-          var settingsValue = settings && settings.value ? settings.value : {}
           return h(ReliefPanel, {
             sessionId: props && props.sessionId,
             t: props && props.t,
-            running: running,
-            summaryEnabled: settingsValue.recap !== false,
-            progressEnabled: settingsValue.recapProgress !== false,
             modelDirectories: ctx.modelDirectories,
             defaultTab: props && props.defaultTab,
-            readFeed: props && props.readFeed,
             requestedTab: params ? params.wdxReliefTab : undefined,
-            requestedFilter: params ? params.wdxRecapFilter : undefined,
-            requestedTurn: params && typeof params.wdxRecapTurn === 'number' ? params.wdxRecapTurn : 0,
             requestedRevision: navigation && typeof navigation.revision === 'number' ? navigation.revision : 0,
           })
         })
@@ -7378,15 +4061,6 @@ window.__ModuleLoader__.load({
         }, AdvisorStyleHost)
       })
 
-      // 一行固定放在输入框上方（input.dock）。
-      function readJobsService() {
-        try {
-          return typeof ctx.get === 'function' ? ctx.get('jobs') : undefined
-        } catch (error) {
-          return undefined
-        }
-      }
-
       function readTurnFeed(sessionId) {
         try {
           var binding = ctx.sessions && typeof ctx.sessions.binding === 'function' ? ctx.sessions.binding(sessionId) : undefined
@@ -7395,28 +4069,6 @@ window.__ModuleLoader__.load({
           return undefined
         }
       }
-
-      function registerTurnLine(slot, id) {
-        ctx.slots.inject(slot, function () {
-          return ctx.slots.register({
-            name: slot,
-            id: id,
-            order: 30,
-            locale: NS,
-            inject: function (sessionId) {
-              return {
-                sessionId: sessionId,
-                readFeed: readTurnFeed,
-                readJobs: readJobsService,
-                openProgress: openProgressTab,
-                hooks: { settings: formSource },
-              }
-            },
-          }, TurnRecapDock)
-        })
-      }
-
-      registerTurnLine('conversation.input.dock', 'wdx-turn-line-above')
 
       /**
        * 设置页是 root slot，没有 sessionId。优先用宿主维护的当前会话（`uiSession`
@@ -7481,52 +4133,18 @@ window.__ModuleLoader__.load({
     exports.inject = inject
     exports.apply = apply
     exports.PredictionOverlay = PredictionOverlay
-    exports.TurnRecapDock = TurnRecapDock
-    exports.RecapDock = TurnRecapDock
-    exports.deriveTurnView = deriveTurnView
     exports.formatDuration = formatDuration
-    exports.compactDuration = compactDuration
-    exports.lineSettings = lineSettings
-    exports.groupRecapEntries = groupRecapEntries
-    exports.recapGroupTime = recapGroupTime
-    exports.progressEntryOf = progressEntryOf
-    exports.jobProgressEntryOf = jobProgressEntryOf
-    exports.jobProgressDueOf = jobProgressDueOf
-    exports.jobGoalOf = turnGoalOf
-    exports.turnGoalOf = turnGoalOf
-    exports.jobDisplayName = jobDisplayName
-    exports.liveJobsOf = liveJobsOf
-    exports.jobOutputLine = jobOutputLine
-    exports.jobOutputTail = jobOutputTail
-    exports.jobSegmentText = jobSegmentText
-    exports.progressWindowOf = progressWindowOf
-    exports.progressDueOf = progressDueOf
-    exports.progressCatchUpOf = progressCatchUpOf
-    exports.latestProgressNote = latestProgressNote
-    exports.progressNoteText = progressNoteText
-    exports.progressNoteStaleMs = progressNoteStaleMs
-    exports.latestTurnReply = latestTurnReply
-    exports.collectProgressDigest = collectProgressDigest
-    exports.progressIntervalText = progressIntervalText
-    exports.turnStatusInfo = turnStatusInfo
-    exports.buildTurnSegments = buildTurnSegments
-    exports.StatusChip = StatusChip
     exports.advisorChipView = advisorChipView
     exports.openAdvisorPicker = openAdvisorPicker
     exports.toggleAdvisorPicker = toggleAdvisorPicker
-    exports.activityText = activityText
     exports.describeToolCall = describeToolCall
     exports.ReliefPanel = ReliefPanel
     exports.ReliefIcon = ReliefIcon
     exports.BtwSection = BtwSection
     exports.TraceSection = TraceSection
     exports.foldNoConcerns = foldNoConcerns
-    exports.foldReviewAdvice = foldReviewAdvice
-    exports.RecapHistorySection = RecapHistorySection
-    exports.formatRecapTime = formatRecapTime
     exports.RELIEF_TAB = RELIEF_TAB
     exports.BundleSettingsPage = BundleSettingsPage
-    exports.formatRecap = formatRecap
     exports.trf = trf
     exports.readRouteJson = readRouteJson
     return module.exports

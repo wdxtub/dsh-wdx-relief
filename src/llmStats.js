@@ -1,19 +1,17 @@
 /**
  * 日志 Tab 的模型用量账本（Host 侧、内存）。
  *
- * 只记三类会话调用：
+ * 只记两类会话调用：
  * - 主力模型：agent loop 发出的模型请求（`GenerateOptions.sessionId` + `toolHistory`，
  *   没有顶层 `system`）；
  * - 顾问模型：`src/advisor.js` 在调用 `llm.stream` 前用 `markAdvisorCall` 标过的对象，
  *   通过 WeakMap 关联到会话，不需要往请求里塞额外字段；
- * - 摘要 / 进度：`src/recap.js` 在调用 `llm.stream` 前用 `markTraceCall` 标过的对象
- *   （`kind: 'summary'`），日志 Tab 因此也能看到摘要/进度模型的 token、TTFT 和 tok/s。
  *
  * 每次调用拿 `usage` chunk 记 token（输入 / 输出 / 缓存读 / 缓存写 / 推理），
  * 用首 token 时间算 TTFT，用解码窗口算 tok/s；同时把最近一次请求的**结构**
  * （角色、块类型、字符数、工具、参数）摘要下来，方便在日志页调试输入，而不保存全文。
  *
- * 容量有界：每会话三个桶 + 每类最近一份结构，最多 80 个会话。
+ * 容量有界：每会话两个桶 + 每类最近一份结构，最多 80 个会话。
  */
 
 const MAX_SESSIONS = 80
@@ -23,23 +21,6 @@ const PREVIEW_CHARS = 160
 
 /** 标记顾问请求；同一次 llm/stream 拿到的是同一个 options 对象。 */
 const advisorCalls = new WeakMap()
-const traceCalls = new WeakMap()
-
-/** 标记摘要 / 进度这类「有 trace 条目」的请求，让日志 Tab 也能记它的用量。 */
-export function markTraceCall(options, context = {}) {
-  if (options !== null && typeof options === 'object') {
-    traceCalls.set(options, {
-      sessionId: typeof context.sessionId === 'string' ? context.sessionId : '',
-      kind: typeof context.kind === 'string' && context.kind !== '' ? context.kind : 'summary',
-    })
-  }
-  return options
-}
-
-export function traceContextOf(options) {
-  if (options === null || typeof options !== 'object') return null
-  return traceCalls.get(options) ?? null
-}
 
 export function markAdvisorCall(options, context = {}) {
   if (options !== null && typeof options === 'object') {
@@ -81,10 +62,10 @@ function jsonLength(value) {
 /**
  * 把一次 GenerateOptions 摘要成可展示的结构。不保留全文，只留短预览。
  * @param {object} options - llm/stream 看到的完整请求。
- * @param {'main'|'advisor'|'summary'} kind
+ * @param {'main'|'advisor'} kind
  */
 export function summarizeRequest(options, kind = 'main') {
-  const normalizedKind = kind === 'advisor' ? 'advisor' : (kind === 'summary' ? 'summary' : 'main')
+  const normalizedKind = kind === 'advisor' ? 'advisor' : 'main'
   const request = options !== null && typeof options === 'object' ? options : {}
   const messages = Array.isArray(request.messages) ? request.messages : []
   const roles = {}
@@ -251,8 +232,7 @@ export function createLlmStats({ now = () => Date.now(), sessionLimit = MAX_SESS
     const state = {
       main: emptyBucket(),
       advisor: emptyBucket(),
-      summary: emptyBucket(),
-      input: { main: null, advisor: null, summary: null },
+      input: { main: null, advisor: null },
       updatedAt: 0,
     }
     sessions.set(sessionId, state)
@@ -272,7 +252,7 @@ export function createLlmStats({ now = () => Date.now(), sessionLimit = MAX_SESS
     if (typeof call.sessionId !== 'string' || call.sessionId === '') return false
     const at = finite(call.at) ?? now()
     const state = stateFor(call.sessionId)
-    const kind = call.kind === 'advisor' ? 'advisor' : (call.kind === 'summary' ? 'summary' : 'main')
+    const kind = call.kind === 'advisor' ? 'advisor' : 'main'
     const bucket = state[kind]
     const startedAt = finite(call.startedAt) ?? at
     const endedAt = finite(call.endedAt) ?? at
@@ -324,8 +304,7 @@ export function createLlmStats({ now = () => Date.now(), sessionLimit = MAX_SESS
     return {
       main: publicBucket(state.main),
       advisor: publicBucket(state.advisor),
-      summary: publicBucket(state.summary),
-      input: { main: state.input.main, advisor: state.input.advisor, summary: state.input.summary },
+      input: { main: state.input.main, advisor: state.input.advisor },
       updatedAt: state.updatedAt,
     }
   }

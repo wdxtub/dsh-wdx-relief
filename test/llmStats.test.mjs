@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { advisorContextOf, createLlmStats, markAdvisorCall, markTraceCall, summarizeRequest, traceContextOf } from '../src/llmStats.js'
+import { advisorContextOf, createLlmStats, markAdvisorCall, summarizeRequest } from '../src/llmStats.js'
 
 function textBlock(text) {
   return { type: 'text', text }
@@ -96,33 +96,6 @@ test('advisor calls are marked on the exact options object', () => {
   assert.deepEqual(advisorContextOf(options), { sessionId: 's', turn: 2, step: 11 })
   assert.equal(advisorContextOf({}), null)
   assert.equal(advisorContextOf(null), null)
-})
-
-test('summary/progress calls are marked and recorded in their own bucket', () => {
-  const options = { provider: 'p', model: 'm', messages: [] }
-  assert.equal(markTraceCall(options, { sessionId: 's', kind: 'summary' }), options)
-  assert.deepEqual(traceContextOf(options), { sessionId: 's', kind: 'summary' })
-  assert.equal(traceContextOf({}), null)
-
-  const stats = createLlmStats()
-  stats.record({
-    sessionId: 's',
-    kind: 'summary',
-    provider: 'p',
-    model: 'm',
-    startedAt: 1000,
-    endedAt: 1100,
-    firstTokenAt: 1040,
-    usage: { inputTokens: 500, outputTokens: 40, cacheReadTokens: 200, cacheWriteTokens: 0 },
-    structure: { kind: 'summary' },
-  })
-  const snap = stats.snapshot('s')
-  assert.equal(snap.summary.calls, 1)
-  assert.equal(snap.summary.inputTokens, 500)
-  assert.equal(snap.summary.outputTokens, 40)
-  assert.equal(snap.summary.cacheReadTokens, 200)
-  assert.equal(snap.summary.avgTtftMs, 40)
-  assert.deepEqual(snap.input.summary, { kind: 'summary' })
 })
 
 test('stats snapshot sums usage, TTFT and decode throughput per kind', () => {

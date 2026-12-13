@@ -1,7 +1,7 @@
 {
   "name": "dsh-wdx-relief",
   "version": "0.19.0",
-  "description": "Take the friction out of daily DSH work: predicted next messages, a live turn line above the composer, per-turn recaps/progress with follow-up markers, a read-only advisor model that reviews the main model every N steps, and sidebar side questions that stay out of the model context.",
+  "description": "Take the friction out of daily DSH work: predicted next messages, a read-only advisor model that reviews the main model every N steps, and sidebar side questions that stay out of the model context.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -66,10 +66,6 @@
     "deepseek-harness",
     "plugin",
     "prediction",
-    "session-recap",
-    "turn-recap",
-    "progress",
-    "stall-detection",
     "side-question",
     "reply-style",
     "web-ui",

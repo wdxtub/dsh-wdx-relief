@@ -35,9 +35,6 @@ and is not auto-loaded for repo-rooted sessions.
 | locale `meta.detail` pointers | locale/*.json | `docsSync.test.mjs` "locale pointers resolve" |
 | Published files list | package.json files | `docsSync.test.mjs` "files list covers docs" |
 | btw context limits (6 messages / 1200 chars / 5000 total) | guide.md §旁问 | already in `test/btw.test.mjs` (bounded tail) |
-| Recap thresholds (minTurns 1, Jaccard 0.9, 40 words, 300 cap) | guide.md, DETAIL | `test/recap.test.mjs`, `test/recapHistory.test.mjs` |
-| Progress intervals/grace (600s, 120s grace, 30s tick) | guide.md | `test/progressWatch.test.mjs` + exported constants |
-| Model chain behavior (12s timeout, 30s chain, 2048 tokens, lowest reasoning) | guide.md, DETAIL | `test/recap.test.mjs` (generateSummary/generateProgressSummary) |
 | Tool-call guard M2/M3/M4/M7/M8/M9 seams | guide.md §守卫 | `test/toolCallDetect.test.mjs`, `test/toolCallRepair.test.mjs` |
 | Style prompt compilation (only effective items, 2000 char cap) | guide.md §回复风格 | `test/style.test.mjs` |
 | HMR effectiveness table (3 rows) | guide.md, README | irreducible? No — it's DSH host behavior, not this repo's code. KEEP (short) |

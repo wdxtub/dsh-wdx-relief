@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **移除输入框上方的定时进度**：时间线插件的任务树进度栏和定时报告已经覆盖了「这一轮在做什么、跑到哪」；WDX Relief 不再在输入框上方渲染那一行，也不再按间隔写进度条目（实时进度、后台任务进度、活动流水、Host 兜底与 `/progress` 路由一并删除）。
+- **移除语义摘要与「会话回顾」**：时间线插件的区间报告（默认每 15 分钟，另按 1h / 4h 滚动汇总，结构化输出「进展 / 不确定 / 你可做的事」）已经覆盖「现在到哪」；WDX Relief 不再按轮生成摘要。`POST /api/wdx-relief/recap`、`/recaps`、Host 的 turn/end 兜底、`src/recap.js`、`src/recapHistory.js`、待跟进判断和整个「会话回顾」Tab 一并删除；右侧面板只剩「旁问 + 日志」两个 Tab，默认落旁问。
+- **旧数据与配置兼容**：`recaps.json` 不再读写，旧条目读取时直接忽略；`recap` / `pendingTurns` / `recapModel` / `recapModelChain` 保留为 schema no-op 仅为旧配置通过校验；`defaultTab` 的旧值 `recaps` 落到旁问；进度相关的四个 Config 字段（`recapProgress` / `recapJobs` / `recapStallSeconds` / `recapActivity`）从 schema 与设置页移除。
+- **日志与用量收敛**：日志 Tab 只记顾问审阅（不再有摘要条目）；用量只剩主力 / 顾问两张卡片；顾问审阅不再写入历史文件，重启后日志清空。
+
 ## 0.19.0 — 2026-12-11
 
 - **顾问审阅触发、准入、失败和图片对齐**：触发边界改为从对话历史数（最近用户输入 / 上次审阅 / 压缩点），压缩后强制补审一次；调顾问前估算建议能否装进主模型输入窗口；失败区分 timed_out / steered / cancelled / model_unavailable / context_overflow / truncated，超时改为 5 分钟并重试一次可重试错误；顾问和主模型都接受图片时才发真实图片；审阅开始写 `start` trace（日志显示「进行中」）。
