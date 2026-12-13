@@ -20,7 +20,6 @@ A small collection of features that reduce the everyday mental load of using DSH
 
 - DSH Web profile; the plugin depends on the `connection`, `sessions`, and `tools` services.
 - A default model configured. Prediction sends the last few turns to the current default model as a prompt; Ask aside uses the current session model by default and can be switched to another model at the bottom of the panel. None of the three writes to the session log or triggers the agent loop.
-- Recaps need a model: they use the session's current model, then the deployment default; with neither, the text falls back to local text.
 - Advisor mode is optional. It needs an advisor model selected for a session from the Advisor chip left of the composer model selector (or the settings group); the selection and switch apply immediately and are stored per session in `$DSH_HOME/wdx-relief/advisor.json`. The plugin config holds only the defaults (`advisor` / `advisorProvider` / `advisorModel`) for sessions that never set their own. The advisor model is called once per interval, not once per step.
 
 ## Install
