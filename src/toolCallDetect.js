@@ -1018,7 +1018,7 @@ function compactText(text, max) {
 }
 
 /**
- * Decide whether one `agent/request-error` failure is the malformed-argument
+ * Decide whether one failed request-finish reason is the malformed-argument
  * shape this guard can recover. Never throws; a non-matching input is simply not
  * damaged. The returned `detail` is bounded and never carries the argument
  * payload (`Received arguments:` and everything after it are dropped).

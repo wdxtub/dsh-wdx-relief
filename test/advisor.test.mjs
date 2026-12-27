@@ -143,12 +143,18 @@ function createHost({
   }
 
   const registeredTools = []
+  const includedRegistries = []
   const tools = {
-    register(definition, options) {
-      registeredTools.push({ definition, options })
+    register(definition) {
+      registeredTools.push(definition)
+      return () => {}
+    },
+    include(registry) {
+      includedRegistries.push(registry)
       return () => {}
     },
   }
+  let agentRef = null
 
   const ctx = {
     sessions: { get: (id) => (id === 'session-advisor' ? session : undefined) },
@@ -167,8 +173,14 @@ function createHost({
       if (name === 'agentDefaultModel') return { currentSelection: () => defaultMain }
       if (name === 'configEditor') return configEditor
       if (name === 'goals' && goals !== null) return { get: () => goals }
-      if (name === 'agents' && agentModels !== null) {
-        return { get: (id) => (agentModels[id] ? { id, model: { current: () => agentModels[id] } } : undefined) }
+      if (name === 'agents') {
+        return {
+          get: (id) => {
+            if (agentModels !== null && agentModels[id]) return { id, model: { current: () => agentModels[id] } }
+            return agentRef && agentRef.id === id ? agentRef : undefined
+          },
+          list: () => (agentRef ? [agentRef] : []),
+        }
       }
       return undefined
     },
@@ -193,6 +205,7 @@ function createHost({
       messages = messages.concat([message])
     },
   }
+  agentRef = agent
 
   return {
     ctx,
@@ -200,6 +213,18 @@ function createHost({
     agent,
     steered,
     registeredTools,
+    includedRegistries,
+    advisorVisible() {
+      const registry = includedRegistries[0]
+      return Boolean(registry && registry.get('advisor', agent))
+    },
+    advisorTool() {
+      const registry = includedRegistries[0]
+      return registry && registry.get('advisor')
+    },
+    dispatchSessionEvent(event) {
+      for (const listener of handlers.get('session/event') ?? []) listener(session, event)
+    },
     pushMessage(message) { messages = messages.concat([message]) },
     calls,
     appended,
@@ -346,24 +371,27 @@ test('tool mode offers the advisor tool only when the session has a usable advis
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
   const host = createHost()
   apply(host.ctx, config({ advisorMode: 'tool' }))
-  assert.equal(host.registeredTools.length, 1, 'tool 模式要注册 advisor 工具')
-  const { definition, options } = host.registeredTools[0]
+  assert.equal(host.includedRegistries.length, 1, 'tool 模式要把按 Agent 的注册表挂进 ctx.tools')
+  const definition = host.advisorTool()
+  assert.ok(definition, 'tool 模式要注册 advisor 工具')
   assert.equal(definition.name, 'advisor')
   assert.equal(definition.parameters.type, 'object')
-  const activation = { agent: host.agent, modelSelection: { provider: 'p', model: 'm' }, signal: new AbortController().signal }
-  assert.equal(await options.when(activation), false, '还没选顾问模型时工具不出现')
+  assert.equal(host.advisorVisible(), false, '还没选顾问模型时工具不出现')
   await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
-  assert.equal(await options.when(activation), true)
+  assert.equal(host.advisorVisible(), true)
   // 主模型和顾问相同、或切回定期审阅时，工具消失。
   host.agent.model = { current: () => ({ provider: 'p', model: 'strong' }) }
-  assert.equal(await options.when(activation), false)
+  host.dispatchSessionEvent({ type: 'model/selection' })
+  assert.equal(host.advisorVisible(), false)
   host.agent.model = { current: () => ({ provider: 'p', model: 'm' }) }
+  host.dispatchSessionEvent({ type: 'model/selection' })
+  assert.equal(host.advisorVisible(), true)
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
   const periodic = createHost()
   apply(periodic.ctx, config({ advisorMode: 'periodic' }))
-  assert.equal(periodic.registeredTools.length, 1)
+  assert.equal(periodic.includedRegistries.length, 1)
   await callRoute(periodic, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
-  assert.equal(await periodic.registeredTools[0].options.when({ agent: periodic.agent }), false, '定期模式不提供工具')
+  assert.equal(periodic.advisorVisible(), false, '定期模式不提供工具')
   rmSync(join(process.env.DSH_HOME, 'wdx-relief', 'advisor.json'), { force: true })
 })
 
@@ -372,7 +400,7 @@ test('the advisor tool returns advice from the tool-mode prompt and never inject
   const host = createHost({ outputs: ['1. Requirements: 修测试。\n2. Risks: 没验证快照。'] })
   apply(host.ctx, config({ advisorMode: 'tool' }))
   await callRoute(host, ADVISOR_PATH, { action: 'set', provider: 'p', model: 'strong' })
-  const { definition } = host.registeredTools[0]
+  const definition = host.advisorTool()
   const result = await definition.execute({}, { agent: host.agent, signal: new AbortController().signal })
   assert.equal(result.outcome, 'advice')
   assert.ok(result.text.includes('Requirements'))

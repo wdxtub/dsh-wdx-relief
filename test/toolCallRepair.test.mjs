@@ -61,7 +61,7 @@ function createHarness(configValues = {}) {
 
 test('registers one listener per repair mechanism', () => {
   const harness = createHarness()
-  for (const name of ['tools/pre-execute', 'tools/post-execute', 'session/event', 'agent/turn-stopping', 'agent/pre-step', 'agent/request-error']) {
+  for (const name of ['tools/pre-execute', 'tools/post-execute', 'session/event', 'agent/turn-stopping', 'agent/pre-step', 'agent/request-finish']) {
     assert.equal(harness.count(name), 1, name)
   }
 })
@@ -321,9 +321,9 @@ test('M8 appends a correction to the session and asks for a retry', async () => 
   }
 
   const action = await harness.call(
-    'agent/request-error',
+    'agent/request-finish',
     null,
-    { agent, turn: 5, step: 2, failure: malformedArgumentFailure() },
+    { agent, turn: 5, step: 2, reason: { kind: 'error', failure: malformedArgumentFailure() } },
     next,
   )
 
@@ -351,21 +351,21 @@ test('M8 escalates once and then hands the failure back', async () => {
     nextCalls += 1
     return undefined
   }
-  const payload = { agent, turn: 3, step: 1, failure: malformedArgumentFailure() }
+  const payload = { agent, turn: 3, step: 1, reason: { kind: 'error', failure: malformedArgumentFailure() } }
 
-  await harness.call('agent/request-error', null, payload, next)
-  await harness.call('agent/request-error', null, payload, next)
+  await harness.call('agent/request-finish', null, payload, next)
+  await harness.call('agent/request-finish', null, payload, next)
   assert.equal(session.appended.length, 2)
   assert.match(session.appended[0].data.content[0].text, /自动重发/)
   assert.match(session.appended[1].data.content[0].text, /第二次仍失败/)
 
-  const third = await harness.call('agent/request-error', null, payload, next)
+  const third = await harness.call('agent/request-finish', null, payload, next)
   assert.equal(third, undefined)
   assert.equal(nextCalls, 1)
   assert.equal(session.appended.length, 2)
 
   // A new turn gets its own budget.
-  await harness.call('agent/request-error', null, { ...payload, turn: 4 }, next)
+  await harness.call('agent/request-finish', null, { ...payload, turn: 4 }, next)
   assert.equal(session.appended.length, 3)
 })
 
@@ -376,9 +376,9 @@ test('M8 leaves other failures, the off switch and unwritable sessions alone', a
   const next = async () => undefined
 
   const disabled = await harness.call(
-    'agent/request-error',
+    'agent/request-finish',
     null,
-    { agent, turn: 1, step: 1, failure: malformedArgumentFailure() },
+    { agent, turn: 1, step: 1, reason: { kind: 'error', failure: malformedArgumentFailure() } },
     next,
   )
   assert.equal(disabled, undefined)
@@ -386,9 +386,9 @@ test('M8 leaves other failures, the off switch and unwritable sessions alone', a
 
   const on = createHarness()
   const other = await on.call(
-    'agent/request-error',
+    'agent/request-finish',
     null,
-    { agent, turn: 1, step: 1, failure: { code: 'RATE_LIMIT', message: '429' } },
+    { agent, turn: 1, step: 1, reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429' } } },
     next,
   )
   assert.equal(other, undefined)
@@ -396,9 +396,9 @@ test('M8 leaves other failures, the off switch and unwritable sessions alone', a
   // A session that rejects the append must not leave a claimed retry behind.
   const broken = { id: 's11', session: { append() { throw new Error('closed') } } }
   const failed = await on.call(
-    'agent/request-error',
+    'agent/request-finish',
     null,
-    { agent: broken, turn: 1, step: 1, failure: malformedArgumentFailure() },
+    { agent: broken, turn: 1, step: 1, reason: { kind: 'error', failure: malformedArgumentFailure() } },
     next,
   )
   assert.equal(failed, undefined)
@@ -411,11 +411,32 @@ test('M8 falls back to the scoped agent when the payload omits it', async () => 
   const next = async () => undefined
 
   const action = await harness.call(
-    'agent/request-error',
+    'agent/request-finish',
     scoped,
-    { turn: 2, step: 1, failure: malformedArgumentFailure() },
+    { turn: 2, step: 1, reason: { kind: 'error', failure: malformedArgumentFailure() } },
     next,
   )
   assert.deepEqual(action, { kind: 'retry' })
   assert.equal(session.appended.length, 1)
+})
+
+test('M8 ignores successful request finishes and delegates them downstream', async () => {
+  const harness = createHarness()
+  const session = argumentSession()
+  const agent = { id: 's13', session }
+  let nextCalls = 0
+  const next = async () => {
+    nextCalls += 1
+    return undefined
+  }
+
+  const done = await harness.call(
+    'agent/request-finish',
+    null,
+    { agent, turn: 1, step: 1, reason: { kind: 'stop' } },
+    next,
+  )
+  assert.equal(done, undefined)
+  assert.equal(nextCalls, 1, 'a successful finish must not be retried')
+  assert.equal(session.appended.length, 0)
 })

@@ -172,7 +172,7 @@ Host 在 `ctx.systemPrompt` 注册：
     `agent.inject()` 一条纠正，让 turn 不关闭、同一轮内重发；第一次讲原因并要求小块重试，第二次更硬更短；
     每轮次数由 `toolRepairMaxCorrections` 限制（默认 2），到顶即停。
   - **M7** `agent/pre-step`：fork 会话首步前注入一次简报，把继承来的孤立调用标记标为损坏、不要模仿。
-  - **M8** `agent/request-error`：适配器把「工具调用参数不是合法 JSON」报成 `MALFORMED_RESPONSE`
+  - **M8** `agent/request-finish`：结束原因 `reason.kind` 为 `error` / `aborted`、且 `reason.failure` 是适配器把「工具调用参数不是合法 JSON」报成的 `MALFORMED_RESPONSE`
     （`Tool call "bash": Unterminated string in JSON ...`），Host 记一条失败 attempt、整轮直接报错。
     这一步由守卫接管：先按 `surfaceOp: 'append'` 往会话追加一条 runtime-context 纠正（不要假设调用已生效、
     拆成更小的块重发），再返回 `{ kind: 'retry' }` 让 Host 重试；重试请求从会话日志重新派生，所以能看到这条纠正。

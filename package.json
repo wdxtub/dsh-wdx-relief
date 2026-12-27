@@ -1,6 +1,6 @@
 {
   "name": "dsh-wdx-relief",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Take the friction out of daily DSH work: predicted next messages, a read-only advisor model that reviews the main model every N steps, and sidebar side questions that stay out of the model context.",
   "type": "module",
   "main": "index.js",
@@ -50,15 +50,15 @@
     "release": "bash scripts/publish-npm.sh"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1"
+    "@deepseek-ai/cordis": "^4.3.0"
   },
   "engines": {
-    "node": ">=22",
-    "dsh": ">=0.2.0 <0.3.0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.4.0-rc.1"
   },
   "license": "MIT",
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1"
+    "@deepseek-ai/cordis": "^4.3.0"
   },
   "author": "wdxtub",
   "keywords": [
@@ -89,6 +89,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
     "@deepseek-ai/schemastery": "3.19.0"
   }
 }

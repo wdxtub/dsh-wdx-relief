@@ -11,7 +11,7 @@
  *   M3  tools/post-execute waterfall       add a no-op correction context
  *   M4  session/event + agent/turn-stopping silent no-op self-heal (inject + retry)
  *   M7  agent/pre-step                     one fork brief for inherited damage
- *   M8  agent/request-error                retry a step whose tool arguments were invalid JSON
+ *   M8  agent/request-finish               retry a step whose tool arguments were invalid JSON
  *   M9  session surface replace           shadow damaged steps on the model-visible surface
  *
  * Hard rule: never break the host. Every listener is wrapped in try/catch and every
@@ -506,13 +506,15 @@ export function installToolCallRepair(ctx, readConfig, log = () => {}) {
     ctx,
     (listenerOptions) =>
       ctx.on(
-        'agent/request-error',
-        async function requestError(payload, next) {
+        'agent/request-finish',
+        async function requestFinish(payload, next) {
           try {
             const config = cfgNow();
             if (config.enabled !== true || config.recoverArguments !== true) return next();
 
-            const failure = payload && payload.failure;
+            const reason = payload && payload.reason;
+            if (!reason || (reason.kind !== 'error' && reason.kind !== 'aborted')) return next();
+            const failure = reason.failure;
             const scan = scanArgumentFailure(failure);
             if (scan.damaged !== true) return next();
 

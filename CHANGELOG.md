@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0 — 2026-12-27
+
+- **兼容 DSH 0.4.0-rc.1**：`engines.dsh` 从 `>=0.2.0 <0.3.0` 改为 `^0.4.0-rc.1`，Node 要求跟随 DSH 改为 `^24.22.3 || >=26.13.1`，Cordis peer/dev 升到 `^4.3.0`，并新增运行时依赖 `@deepseek-ai/dsh-tools@0.4.0-rc.1`。
+- **顾问工具迁移到按 Agent 的注册表**：DSH 0.4 移除了 `ctx.tools.register(tool, { when })`。`advisor` 工具改为注册到 `AgentToolRegistry` 并通过 `ctx.tools.include()` 挂载；在 `agent/created`、`session/event`（含模型切换）以及顾问设置写入时同步可见性，继续只在开启工具模式、选好顾问模型且顾问与主模型不同时出现。
+- **工具调用修复迁移到新事件**：`agent/request-error` 已被移除，M8 改为监听 `agent/request-finish`，先从 `payload.reason` 判断 `error` / `aborted`，再从 `reason.failure` 读取失败信息；成功结束的请求直接交回下游，不会误触发重试。
+- **测试**：更新工具可见性、请求重试相关用例，并新增成功结束不重试的回归测试；全套 192 项测试通过。
+
 ## 0.20.0 — 2026-12-13
 
 - **移除输入框上方的定时进度**：时间线插件的任务树进度栏和定时报告已经覆盖了「这一轮在做什么、跑到哪」；WDX Relief 不再在输入框上方渲染那一行，也不再按间隔写进度条目（实时进度、后台任务进度、活动流水、Host 兜底与 `/progress` 路由一并删除）。

@@ -143,7 +143,7 @@ test('host plugin declares its route and config', () => {
 test('apply mounts the tool-call repair listeners', () => {
   const host = createHostContext()
   apply(host.ctx, {})
-  for (const name of ['tools/pre-execute', 'tools/post-execute', 'session/event', 'agent/turn-stopping', 'agent/pre-step', 'agent/request-error']) {
+  for (const name of ['tools/pre-execute', 'tools/post-execute', 'session/event', 'agent/turn-stopping', 'agent/pre-step', 'agent/request-finish']) {
     assert.ok(host.listeners().includes(name), name)
   }
 })

@@ -19,6 +19,7 @@
  * 顾问审阅是唯一的例外：它的建议必须进入主模型上下文，否则审阅没有意义。
  */
 import Schema from '@deepseek-ai/schemastery'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -643,15 +644,51 @@ export function apply(ctx, config) {
     },
   }
 
-  // 工具模式：把 `advisor` 工具挂到当前 Turn；`when` 随会话开关/模型/主模型动态生效。
+  /** 顾问偏好写入后立即刷新所有活跃 Agent 的工具可见性。 */
+  let refreshAdvisorTools = () => {}
+
+  // 工具模式：DSH 0.4 移除了 `register(tool, { when })`，改为注册到按 Agent 的
+  // AgentToolRegistry，并在会话开关、模型或主模型变化时调用 set() 更新可见性。
   ctx.inject(['tools'], (scope) => {
     try {
-      if (!scope || !scope.tools || typeof scope.tools.register !== 'function') return
-      const dispose = scope.tools.register(advisorToolDefinition, {
-        when: (activation) => advisorToolActive(activation && activation.agent),
-      })
-      // 插件重载/卸载时把注册摘掉，避免同一工具名残留两份。
-      if (typeof dispose === 'function' && typeof ctx.effect === 'function') ctx.effect(() => dispose)
+      if (!scope || !scope.tools || typeof scope.tools.include !== 'function') return
+      const registry = new AgentToolRegistry()
+      ctx.effect(() => registry.register(advisorToolDefinition), 'wdx-relief: advisor tool')
+      scope.tools.include(registry)
+
+      const sync = (agent) => {
+        if (!agent || typeof agent.id !== 'string') return
+        try {
+          registry.set(agent, advisorToolActive(agent) ? [advisorToolDefinition.name] : [])
+        } catch (error) {
+          log('advisor tool availability failed', error)
+        }
+      }
+      const syncAll = () => {
+        let list = []
+        try {
+          const agents = ctx.get('agents')
+          if (agents && typeof agents.list === 'function') list = agents.list() ?? []
+        } catch {
+          list = []
+        }
+        for (const agent of list) sync(agent)
+      }
+      refreshAdvisorTools = syncAll
+      ctx.effect(() => () => {
+        if (refreshAdvisorTools === syncAll) refreshAdvisorTools = () => {}
+      }, 'wdx-relief: advisor tool refresh')
+      ctx.effect(() => ctx.on('agent/created', ({ agent }) => sync(agent)), 'wdx-relief: advisor tool on create')
+      ctx.effect(() => ctx.on('session/event', (session) => {
+        let agent
+        try {
+          agent = session ? ctx.get('agents')?.get?.(session.id) : undefined
+        } catch {
+          agent = undefined
+        }
+        sync(agent)
+      }), 'wdx-relief: advisor tool on session event')
+      syncAll()
     } catch (error) {
       log('advisor tool registration failed', error)
     }
@@ -955,6 +992,7 @@ export function apply(ctx, config) {
         await persistAdvisorConfig({ provider: '', model: '', reasoning: '' })
       }
     }
+    if (action !== 'status' && action !== 'catalog') refreshAdvisorTools()
     const settings = advisorSettings(targetSession)
     if (action === 'status') {
       // 「日志」Tab 每 5 秒轮询一次，只需要开关/间隔/有没有选模型；
