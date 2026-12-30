@@ -4,6 +4,7 @@ A small collection of features that reduce the everyday mental load of using DSH
 
 > Sidebar **Plugins → Installed plugins → WDX Relief**; the configuration area is below the bundle page.
 > It does not add a page to DSH's Settings navigation; every field is the plugin's own `Config`, persisted to the profile's `cordis.patch.yml` after saving.
+> **This is the final version of WDX Relief.** The official DSH features have caught up with this plugin's features; unless something unexpected happens, no further versions will be released.
 
 ## Features
 
